@@ -654,3 +654,37 @@ func TestV1FeedForYou_CoSavedSource(t *testing.T) {
 	assert.NotContains(t, ids, int32(503), "a track only one co-saver saved is too weak a signal")
 	assert.NotContains(t, ids, int32(501), "already saved")
 }
+
+// TestV1FeedForYou_FollowedRepostsSource asserts tracks reposted in the
+// last 14 days by someone I follow reach my feed, like a new user who only
+// follows the Audius account. Un-reposted and older reposts don't.
+func TestV1FeedForYou_FollowedRepostsSource(t *testing.T) {
+	app := emptyTestApp(t)
+	app.skipAuthCheck = true
+
+	now := time.Now()
+	users := []map[string]any{}
+	for _, id := range []int{1, 51, 60} {
+		h := fmt.Sprintf("u%d", id)
+		users = append(users, map[string]any{"user_id": id, "handle": h, "handle_lc": h, "wallet": fmt.Sprintf("0x%040d", id)})
+	}
+	database.Seed(app.pool.Replicas[0], database.FixtureMap{
+		"users":   users,
+		"follows": []map[string]any{{"follower_user_id": 1, "followee_user_id": 51}},
+		"tracks": []map[string]any{
+			{"track_id": 601, "owner_id": 60, "title": "reposted", "created_at": now.Add(-20 * 24 * time.Hour)},
+			{"track_id": 602, "owner_id": 60, "title": "un-reposted", "created_at": now.Add(-20 * 24 * time.Hour)},
+			{"track_id": 603, "owner_id": 60, "title": "old repost", "created_at": now.Add(-40 * 24 * time.Hour)},
+		},
+		"reposts": []map[string]any{
+			{"user_id": 51, "repost_type": "track", "repost_item_id": 601, "created_at": now.Add(-2 * time.Hour)},
+			{"user_id": 51, "repost_type": "track", "repost_item_id": 602, "created_at": now.Add(-2 * time.Hour), "is_delete": true},
+			{"user_id": 51, "repost_type": "track", "repost_item_id": 603, "created_at": now.Add(-30 * 24 * time.Hour)},
+		},
+	})
+
+	ids := feedForYouTrackIDs(t, app, "")
+	assert.Contains(t, ids, int32(601))
+	assert.NotContains(t, ids, int32(602))
+	assert.NotContains(t, ids, int32(603))
+}

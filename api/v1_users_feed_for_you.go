@@ -42,6 +42,9 @@ const coldStartPlayThreshold = 10
 //     capped:
 //     - cand_in_network_track       — tracks uploaded in the last 14 days
 //     by users I follow. Capped at 200.
+//     - cand_in_network_repost_track — tracks reposted in the last 14
+//     days by users I follow (~300 read in total, 20+ per follow), most-reposted
+//     first. Capped at 150. Recency counts from the latest repost.
 //     - cand_trending_track         — top week-trending tracks
 //     (track_trending_scores). Mirrors GET /tracks/trending. Capped at 100.
 //     - cand_underground_track      — week-trending tracks whose owner has
@@ -77,7 +80,8 @@ const coldStartPlayThreshold = 10
 //	                   // up to ~2x for owners I already engage with often.
 //	                   // Affinity is built from saves+reposts of both
 //	                   // tracks AND playlists, plus plays of tracks.
-//	source_weight    = {in_network: 1.20, co_saved: 1.10,
+//	source_weight    = {in_network: 1.20, in_network_repost: 1.15,
+//	                    co_saved: 1.10,
 //	                    trending: 1.00, underground: 0.95,
 //	                    genre_sample: 0.90}
 //	content_type_weight = {track: 1.00, playlist/album: 0.60}
@@ -345,6 +349,38 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 		ORDER BY t.created_at DESC
 		LIMIT 200
 	),
+	-- Source 1c: tracks reposted in the last 14 days by people I follow.
+	-- Every account auto-follows Audius, which reposts a steady stream of
+	-- picks, so this gives new users a curated seed. Tracks reposted by
+	-- several follows rank first. Reads at most ~300 reposts in total
+	-- (at least 20 per follow) from the (user_id, created_at) index, so
+	-- someone following only Audius gets its whole 14 days.
+	cand_in_network_repost_track AS (
+		SELECT rr.track_id AS entity_id,
+		       'track'::text AS entity_type,
+		       'in_network_repost'::text AS source,
+		       rr.reposted_at
+		FROM (
+			SELECT r.repost_item_id AS track_id,
+			       MAX(r.created_at) AS reposted_at,
+			       COUNT(*) AS n
+			FROM follow_set f
+			CROSS JOIN LATERAL (
+				SELECT repost_item_id, created_at
+				FROM reposts
+				WHERE user_id = f.user_id
+				  AND repost_type = 'track'
+				  AND is_delete = false
+				  AND is_current = true
+				  AND created_at >= NOW() - INTERVAL '14 days'
+				ORDER BY created_at DESC
+				LIMIT (SELECT GREATEST(20, 300 / GREATEST(COUNT(*), 1)) FROM follow_set)
+			) r
+			GROUP BY r.repost_item_id
+		) rr
+		ORDER BY rr.n DESC, rr.reposted_at DESC, rr.track_id DESC
+		LIMIT 150
+	),
 	-- Source 2a: weekly trending tracks.
 	--
 	-- No genre predicate: rows with a genre are the live trending list, and
@@ -564,13 +600,15 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 		FROM (
 			SELECT entity_type, entity_id, source, 1 AS prio FROM cand_in_network_track
 			UNION ALL
-			SELECT entity_type, entity_id, source, 2 AS prio FROM cand_co_saved_track
+			SELECT entity_type, entity_id, source, 2 AS prio FROM cand_in_network_repost_track
 			UNION ALL
-			SELECT entity_type, entity_id, source, 3 AS prio FROM cand_trending_track
+			SELECT entity_type, entity_id, source, 3 AS prio FROM cand_co_saved_track
 			UNION ALL
-			SELECT entity_type, entity_id, source, 4 AS prio FROM cand_underground_track
+			SELECT entity_type, entity_id, source, 4 AS prio FROM cand_trending_track
 			UNION ALL
-			SELECT entity_type, entity_id, source, 5 AS prio FROM cand_genre_sample_track
+			SELECT entity_type, entity_id, source, 5 AS prio FROM cand_underground_track
+			UNION ALL
+			SELECT entity_type, entity_id, source, 6 AS prio FROM cand_genre_sample_track
 			UNION ALL
 			SELECT entity_type, entity_id, source, 1 AS prio FROM cand_in_network_playlist
 			UNION ALL
@@ -586,6 +624,9 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 			c.entity_id                  AS entity_id,
 			t.owner_id                   AS owner_id,
 			t.created_at                 AS created_at,
+			-- A repost makes an older track fresh again for this feed.
+			GREATEST(t.created_at, COALESCE(nr.reposted_at, t.created_at))
+			                             AS recency_at,
 			c.source                     AS source,
 			COALESCE(at.save_count, 0)   AS save_count,
 			COALESCE(at.repost_count, 0) AS repost_count,
@@ -602,6 +643,8 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 		LEFT JOIN my_artist_affinity maa ON maa.artist_id = t.owner_id
 		LEFT JOIN my_recent_plays mrp ON mrp.track_id = c.entity_id
 		LEFT JOIN my_genre_affinity mga ON mga.genre = t.genre
+		LEFT JOIN cand_in_network_repost_track nr
+		       ON nr.entity_id = c.entity_id AND c.source = 'in_network_repost'
 		WHERE c.entity_type = 'track'
 		  AND t.is_current   = true
 		  AND t.is_delete    = false
@@ -630,6 +673,7 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 			c.entity_id                  AS entity_id,
 			p.playlist_owner_id          AS owner_id,
 			p.created_at                 AS created_at,
+			p.created_at                 AS recency_at,
 			c.source                     AS source,
 			COALESCE(ap.save_count, 0)   AS save_count,
 			COALESCE(ap.repost_count, 0) AS repost_count,
@@ -658,12 +702,12 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 		  AND p.playlist_owner_id <> @userId
 	),
 	filtered AS (
-		SELECT entity_type, entity_id, owner_id, created_at, source,
+		SELECT entity_type, entity_id, owner_id, created_at, recency_at, source,
 		       save_count, repost_count, play_count, affinity, last_played_at,
 		       genre, genre_share
 		FROM filtered_tracks
 		UNION ALL
-		SELECT entity_type, entity_id, owner_id, created_at, source,
+		SELECT entity_type, entity_id, owner_id, created_at, recency_at, source,
 		       save_count, repost_count, play_count, affinity, last_played_at,
 		       genre, genre_share
 		FROM filtered_playlists
@@ -676,7 +720,7 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 			f.created_at,
 			f.genre,
 			EXP(GREATEST(
-				-LN(2.0::double precision) * GREATEST(EXTRACT(EPOCH FROM (NOW() - f.created_at))::double precision / 3600.0, 0.0) / 48.0,
+				-LN(2.0::double precision) * GREATEST(EXTRACT(EPOCH FROM (NOW() - f.recency_at))::double precision / 3600.0, 0.0) / 48.0,
 				-700.0
 			))
 				AS recency_score,
@@ -684,11 +728,12 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 				AS engagement_score,
 			1.0 + LEAST(f.affinity / 4.0, 1.0) AS social_boost,
 			CASE f.source
-				WHEN 'in_network'   THEN 1.20
-				WHEN 'co_saved'     THEN 1.10
-				WHEN 'trending'     THEN 1.00
-				WHEN 'underground'  THEN 0.95
-				WHEN 'genre_sample' THEN 0.90
+				WHEN 'in_network'        THEN 1.20
+				WHEN 'in_network_repost' THEN 1.15
+				WHEN 'co_saved'          THEN 1.10
+				WHEN 'trending'          THEN 1.00
+				WHEN 'underground'       THEN 0.95
+				WHEN 'genre_sample'      THEN 0.90
 				ELSE 1.00
 			END AS source_weight,
 			CASE f.entity_type
