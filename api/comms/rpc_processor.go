@@ -459,6 +459,7 @@ func (proc *RPCProcessor) startPgNotifyListeners() error {
 	proc.listener.Handle(chatMessageInsertedChannel, pgxlisten.HandlerFunc(proc.handleChatMessageInserted))
 	proc.listener.Handle(chatBlastInsertedChannel, pgxlisten.HandlerFunc(proc.handleChatBlastInserted))
 	proc.listener.Handle(chatMessageReactionChanged, pgxlisten.HandlerFunc(proc.handleChatMessageReactionChanged))
+	proc.listener.Handle(UserPlaybackStateChangedChannel, pgxlisten.HandlerFunc(proc.handleUserPlaybackStateChanged))
 
 	// Start listening in a goroutine
 	proc.listenWg.Add(1)
@@ -469,7 +470,7 @@ func (proc *RPCProcessor) startPgNotifyListeners() error {
 		}
 	}()
 
-	proc.logger.Info("Started listening for comms chat_message_inserted, chat_blast_inserted, and chat_message_reaction_inserted notifications")
+	proc.logger.Info("Started listening for comms chat_message_inserted, chat_blast_inserted, chat_message_reaction_inserted, and user_playback_state_changed notifications")
 	return nil
 }
 
