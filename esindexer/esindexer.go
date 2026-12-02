@@ -1,17 +1,22 @@
 package esindexer
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/elastic/go-elasticsearch/v8"
 	"github.com/elastic/go-elasticsearch/v8/esutil"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/tidwall/gjson"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -20,6 +25,8 @@ type collectionConfig struct {
 	idColumn  string
 	mapping   string
 	sql       string
+	// column that changes when a row is edited; empty if there is none
+	updatedAtColumn string
 }
 
 var collectionConfigs = map[string]collectionConfig{
@@ -33,39 +40,26 @@ type EsIndexer struct {
 	pool *pgxpool.Pool
 	esc  *elasticsearch.Client
 	bulk esutil.BulkIndexer
-	drop bool
 }
 
-// create index from mapping
-func (indexer *EsIndexer) createIndex(collection string) error {
-	cc := collectionConfigs[collection]
-
-	if indexer.drop {
-		_, err := indexer.esc.Indices.Delete([]string{cc.indexName})
-		if err != nil {
-			fmt.Println("drop error", cc.indexName, err)
-		}
-	}
-
-	indexSettings := commonIndexSettings(cc.mapping)
+func (indexer *EsIndexer) createIndex(name string, cc collectionConfig) error {
 	res, err := indexer.esc.Indices.Create(
-		cc.indexName,
+		name,
 		indexer.esc.Indices.Create.WithBody(
-			strings.NewReader(indexSettings),
+			strings.NewReader(commonIndexSettings(cc.mapping)),
 		),
 	)
 	if err != nil {
-		fmt.Println("create index error", cc.indexName, err)
 		return err
 	}
 	defer func() { _ = res.Body.Close() }()
 
 	if res.IsError() {
 		problem, _ := io.ReadAll(res.Body)
-		return fmt.Errorf("error creating index %s: %d %s", cc.indexName, res.StatusCode, problem)
+		return fmt.Errorf("error creating index %s: %d %s", name, res.StatusCode, problem)
 	}
 
-	fmt.Println("created index", cc.indexName)
+	fmt.Println("created index", name)
 	return nil
 }
 
@@ -79,26 +73,166 @@ func (indexer *EsIndexer) reindexAll() error {
 	return g.Wait()
 }
 
-// creates index mapping + indexes all documents
+// reindexCollection builds a fresh index next to the live one and then moves
+// the alias over, so search keeps serving the old index until the new one is
+// complete. cc.indexName is the alias; the index behind it is indexName-<time>.
 func (indexer *EsIndexer) reindexCollection(collection string) error {
-	if err := indexer.createIndex(collection); err != nil {
-		return err
-	}
-	return indexer.indexAll(collection)
-}
-
-// index all documents
-func (indexer *EsIndexer) indexAll(collection string) error {
 	cc := collectionConfigs[collection]
+	startedAt := time.Now()
 
-	err := indexer.indexSql(cc.indexName, cc.sql)
+	previous, err := indexer.indicesNamed(cc.indexName)
 	if err != nil {
 		return err
 	}
+	live, err := indexer.indicesBehindAlias(cc.indexName)
+	if err != nil {
+		return err
+	}
+	// anything else with this prefix is left over from a run that never finished
+	replaced := []string{}
+	for _, name := range previous {
+		if name == cc.indexName || slices.Contains(live, name) {
+			replaced = append(replaced, name)
+		} else if err := indexer.deleteIndex(name); err != nil {
+			return err
+		}
+	}
 
-	slog.Info("index all stats", "collection", collection, "stats", indexer.bulk.Stats())
+	next := fmt.Sprintf("%s-%d", cc.indexName, startedAt.UnixMilli())
+	if err := indexer.createIndex(next, cc); err != nil {
+		return err
+	}
 
+	bulk, err := newBulkIndexer(indexer.esc)
+	if err != nil {
+		return err
+	}
+	if err := indexer.indexSql(bulk, next, cc.sql); err != nil {
+		return err
+	}
+	// Close flushes, so every doc is in before the alias moves
+	if err := bulk.Close(context.Background()); err != nil {
+		return err
+	}
+	stats := bulk.Stats()
+	slog.Info("index all stats", "collection", collection, "index", next, "stats", stats)
+	if stats.NumFlushed == 0 && stats.NumFailed > 0 {
+		return fmt.Errorf("reindex %s: all %d docs failed", collection, stats.NumFailed)
+	}
+
+	if err := indexer.pointAlias(cc.indexName, next, replaced); err != nil {
+		return err
+	}
+
+	// rows edited while the new index was being built went to the old one
+	if cc.updatedAtColumn != "" {
+		sql := fmt.Sprintf("%s AND %s >= '%s'", cc.sql, cc.updatedAtColumn, startedAt.UTC().Format(time.RFC3339))
+		if err := indexer.indexSql(indexer.bulk, cc.indexName, sql); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// indicesNamed lists the index called name and every name-<time> index.
+func (indexer *EsIndexer) indicesNamed(name string) ([]string, error) {
+	res, err := indexer.esc.Indices.Get(
+		[]string{name, name + "-*"},
+		indexer.esc.Indices.Get.WithIgnoreUnavailable(true),
+		indexer.esc.Indices.Get.WithAllowNoIndices(true),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = res.Body.Close() }()
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		return nil, err
+	}
+	if res.IsError() {
+		return nil, fmt.Errorf("list indices %s: %d %s", name, res.StatusCode, body)
+	}
+
+	names := []string{}
+	gjson.ParseBytes(body).ForEach(func(key, _ gjson.Result) bool {
+		names = append(names, key.String())
+		return true
+	})
+	return names, nil
+}
+
+func (indexer *EsIndexer) indicesBehindAlias(alias string) ([]string, error) {
+	res, err := indexer.esc.Indices.GetAlias(indexer.esc.Indices.GetAlias.WithName(alias))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode == 404 {
+		return nil, nil
+	}
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		return nil, err
+	}
+	if res.IsError() {
+		return nil, fmt.Errorf("get alias %s: %d %s", alias, res.StatusCode, body)
+	}
+
+	names := []string{}
+	gjson.ParseBytes(body).ForEach(func(key, _ gjson.Result) bool {
+		names = append(names, key.String())
+		return true
+	})
+	return names, nil
+}
+
+// pointAlias moves alias to next and removes the indices it replaces, in one
+// atomic step. An index named exactly like the alias has to go in that same
+// step, because the two cannot share a name.
+func (indexer *EsIndexer) pointAlias(alias, next string, replaced []string) error {
+	actions := []map[string]any{}
+	for _, name := range replaced {
+		actions = append(actions, map[string]any{"remove_index": map[string]any{"index": name}})
+	}
+	actions = append(actions, map[string]any{"add": map[string]any{"index": next, "alias": alias}})
+
+	body, err := json.Marshal(map[string]any{"actions": actions})
+	if err != nil {
+		return err
+	}
+	res, err := indexer.esc.Indices.UpdateAliases(bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.IsError() {
+		problem, _ := io.ReadAll(res.Body)
+		return fmt.Errorf("point alias %s at %s: %d %s", alias, next, res.StatusCode, problem)
+	}
+
+	fmt.Println("alias", alias, "now points at", next)
+	return nil
+}
+
+func (indexer *EsIndexer) deleteIndex(name string) error {
+	res, err := indexer.esc.Indices.Delete([]string{name})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.IsError() && res.StatusCode != 404 {
+		problem, _ := io.ReadAll(res.Body)
+		return fmt.Errorf("delete index %s: %d %s", name, res.StatusCode, problem)
+	}
+	return nil
+}
+
+func newBulkIndexer(esc *elasticsearch.Client) (esutil.BulkIndexer, error) {
+	return esutil.NewBulkIndexer(esutil.BulkIndexerConfig{
+		Client:     esc,
+		NumWorkers: 2,
+		Refresh:    "true",
+	})
 }
 
 // index a list of IDs
@@ -120,12 +254,12 @@ func (indexer *EsIndexer) indexIds(collection string, ids ...int64) error {
 
 	slog.Info("index", "collection", collection, "ids", ids)
 
-	return indexer.indexSql(cc.indexName, sql)
+	return indexer.indexSql(indexer.bulk, cc.indexName, sql)
 }
 
 // runs a query + indexes documents
 // assumes query returns (id, json_doc) tuples
-func (indexer *EsIndexer) indexSql(indexName, sql string) error {
+func (indexer *EsIndexer) indexSql(bulk esutil.BulkIndexer, indexName, sql string) error {
 
 	ctx := context.Background()
 
@@ -143,7 +277,7 @@ func (indexer *EsIndexer) indexSql(indexName, sql string) error {
 			continue
 		}
 
-		err = indexer.bulk.Add(ctx, esutil.BulkIndexerItem{
+		err = bulk.Add(ctx, esutil.BulkIndexerItem{
 			Action:     "index",
 			Index:      indexName,
 			DocumentID: fmt.Sprintf("%d", id),
