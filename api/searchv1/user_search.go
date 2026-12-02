@@ -1,10 +1,6 @@
 package searchv1
 
 import (
-	"encoding/json"
-	"fmt"
-	"strings"
-
 	"github.com/aquasecurity/esquery"
 )
 
@@ -22,29 +18,8 @@ func (q *UserSearchQuery) Map() map[string]any {
 
 	if q.IsTagSearch {
 		builder.Must(esquery.MultiMatch().Query(q.Query).Fields("tracks.tags").Type(esquery.MatchTypeBoolPrefix))
-	} else if q.Query != "" {
-		builder.Must(esquery.MultiMatch(q.Query).
-			Fields("suggest", "name", "handle").
-			MinimumShouldMatch("80%").
-			Fuzziness("AUTO").
-			Type(esquery.MatchTypeBoolPrefix))
-
-		// for exact title match
-		builder.Should(
-			esquery.MultiMatch().Query(q.Query).
-				Fields("name", "handle").
-				Boost(1000).
-				Operator(esquery.OperatorAnd),
-		)
-
-		// exact match, but remove spaces from query
-		// so 'Stereo Steve' ranks 'StereoSteve' higher
-		builder.Should(
-			esquery.MultiMatch().Query(strings.ReplaceAll(q.Query, " ", "")).
-				Fields("name", "handle").
-				Boost(10).
-				Operator(esquery.OperatorAnd),
-		)
+	} else if hasQuery(q.Query) {
+		builder.Must(q.textQuery())
 	} else {
 		builder.Must(esquery.MatchAll())
 	}
@@ -58,93 +33,80 @@ func (q *UserSearchQuery) Map() map[string]any {
 		}
 	}
 
-	if q.MyID > 0 {
-		builder.Should(esquery.CustomQuery(map[string]any{
-			"terms": map[string]any{
-				"_id": map[string]any{
-					"index": "socials",
-					"id":    fmt.Sprintf("%d", q.MyID),
-					"path":  "following_user_ids",
-				},
-				"boost": 1000,
-			},
-		}))
-	}
-
 	if q.IsVerified {
-		builder.Must(esquery.Term("is_verified", true))
-	} else {
-		builder.Should(esquery.Term("is_verified", true))
+		builder.Filter(esquery.Term("is_verified", true))
 	}
 
 	return builder.Map()
 }
 
-func (q *UserSearchQuery) DSL() string {
-	inner := q.Map()
-	switch q.SortMethod {
-	case "recent":
-		return sortWithField(q.Map(), "created_at", "desc")
-	case "popular":
-		return buildUserFunctionScoreDSL(200, q.Query, inner)
-	default:
-		return buildUserFunctionScoreDSL(20, q.Query, inner)
+func (q *UserSearchQuery) textQuery() esquery.Mappable {
+	query, noSpaces := normalizeQuery(cleanQuery(q.Query))
+	squashed := squash(query)
+
+	tiers := []dsl{
+		// the whole name or handle, as typed
+		tier(100, anyOf(
+			ciTerm("handle.keyword", query),
+			ciTerm("name.keyword", query),
+		)),
+		// and ignoring spaces and punctuation: 'stereo steve' finds 'StereoSteve'
+		tier(90, anyOf(
+			ciTerm("handle.keyword", noSpaces),
+			ciTerm("name.keyword", noSpaces),
+			term("handle.squashed", squashed),
+			term("name.squashed", squashed),
+		)),
+		// name starts with the query as whole words: 'as' finds 'As Was' before 'Astro'
+		tier(70, allOf(
+			anyOf(ciPrefix("name.keyword", query), prefix("name.squashed", squashed)),
+			matchPhrase("name", query),
+		)),
+		// name or handle starts with the query
+		tier(40, anyOf(
+			ciPrefix("handle.keyword", noSpaces),
+			ciPrefix("name.keyword", query),
+			ciPrefix("name.keyword", noSpaces),
+			prefix("handle.squashed", squashed),
+			prefix("name.squashed", squashed),
+		)),
+		tier(30, matchPhrase("name", query)),
+		tier(20, dsl{"match_phrase_prefix": dsl{"name": dsl{"query": query, "max_expansions": 200}}}),
+		tier(12, allWordsPrefix(query, "name", "handle")),
+		// a typo somewhere in the whole name or handle
+		tier(10, anyOf(
+			fuzzyTerm("handle.squashed", squashed),
+			fuzzyTerm("name.squashed", squashed),
+		)),
+		// a typo in each word
+		tier(5, anyOf(
+			fuzzyWords(query, "name", "handle"),
+			fuzzyWords(noSpaces, "name", "handle"),
+		)),
 	}
+	if ngramsCoverQuery(query) {
+		tiers = append(tiers, tier(7, ngrams(query, "100%")))
+	}
+	tiers = append(tiers, tier(1, ngrams(query, "80%")))
+	return bestTier(tiers...)
 }
 
-func buildUserFunctionScoreDSL(followerWeight float64, queryString string, innerQuery map[string]any) string {
-	innerJson, err := json.Marshal(innerQuery)
-	if err != nil {
-		panic(err)
+func (q *UserSearchQuery) DSL() string {
+	inner := q.Map()
+	if q.SortMethod == "recent" {
+		return sortWithField(inner, "created_at", "desc", recentMinScore(q.Query))
 	}
 
-	// Create normalized query for exact matching
-	queryNoSpaces, _ := json.Marshal(strings.ToLower(strings.ReplaceAll(queryString, " ", "")))
-
-	dsl := fmt.Sprintf(`
-	{
-		"query": {
-			"function_score": {
-				"query": %s,
-				"functions": [
-					{
-						%s,
-						"weight": %g
-					},
-					{
-						"filter": {
-							"term": {
-								"is_verified": true
-							}
-						},
-						"weight": 10000000
-					},
-					{
-						"filter": {
-							"bool": {
-								"should": [
-									{
-										"term": {
-											"handle.keyword": %s
-										}
-									},
-									{
-										"match_phrase": {
-											"name": %s
-										}
-									}
-								],
-								"minimum_should_match": 1
-							}
-						},
-						"weight": 10000000
-				}
-				],
-				"boost_mode": "multiply",
-				"score_mode": "multiply"
-			}
-		}
-	}`, innerJson, countScoreFunction("follower_count"), followerWeight, queryNoSpaces, queryNoSpaces)
-
-	return dsl
+	popularity := popularityFunction("follower_count")
+	if q.SortMethod == "popular" {
+		popularity = countFunction("follower_count")
+	}
+	functions := []dsl{
+		popularity,
+		weightFunction(1.5, dsl{"term": dsl{"is_verified": true}}),
+	}
+	if q.MyID > 0 {
+		functions = append(functions, weightFunction(3, socialsLookup(q.MyID, "following_user_ids")))
+	}
+	return functionScoreDSL(inner, functions...)
 }

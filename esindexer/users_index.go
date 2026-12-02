@@ -1,8 +1,18 @@
 package esindexer
 
 var userConfig = collectionConfig{
-	indexName: "users",
-	idColumn:  "user_id",
+	indexName:       "users",
+	idColumn:        "user_id",
+	updatedAtColumn: "users.updated_at",
+	mapping: `
+	{
+		"mappings": {
+			"properties": {
+				"name": ` + searchableText + `,
+				"handle": ` + searchableText + `
+			}
+		}
+	}`,
 	sql: `
 	SELECT
 		user_id,

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"encoding/json"
+	"net/url"
 	"testing"
 
 	"api.audius.co/database"
@@ -45,6 +47,31 @@ func TestSearch(t *testing.T) {
 				"user_id": 1006,
 				"handle":  "zerofansclub",
 				"name":    "zerofansclub",
+			},
+			{
+				"user_id": 1007,
+				"handle":  "aswascreates",
+				"name":    "As Was",
+			},
+			{
+				"user_id": 1008,
+				"handle":  "Aswas",
+				"name":    "Aswas",
+			},
+			{
+				"user_id": 1009,
+				"handle":  "KatoProducer",
+				"name":    "Kato On The Track",
+			},
+			{
+				"user_id": 1010,
+				"handle":  "gunky",
+				"name":    "Gunky's Uprising",
+			},
+			{
+				"user_id": 1011,
+				"handle":  "bey",
+				"name":    "Beyoncé",
 			},
 		},
 		"tracks": {
@@ -230,6 +257,103 @@ func TestSearch(t *testing.T) {
 			"data.#":        2,
 			"data.0.handle": "zerofans",
 			"data.1.handle": "zerofansclub",
+		})
+	}
+
+	// users: a name typed with its spaces beats the same letters without them
+	{
+		status, body := testGet(t, app, "/v1/users/search?query=as+was")
+		require.Equal(t, 200, status)
+		jsonAssert(t, body, map[string]any{
+			"data.0.handle": "aswascreates",
+			"data.1.handle": "Aswas",
+		})
+	}
+
+	// users: name and handle match in any letter case
+	{
+		status, body := testGet(t, app, "/v1/users/search?query=ASWASCREATES")
+		require.Equal(t, 200, status)
+		jsonAssert(t, body, map[string]any{
+			"data.#":        1,
+			"data.0.handle": "aswascreates",
+		})
+	}
+
+	// users: spaces in the query still find a handle without them
+	{
+		status, body := testGet(t, app, "/v1/users/search?query=stereo+steve")
+		require.Equal(t, 200, status)
+		jsonAssert(t, body, map[string]any{
+			"data.0.handle": "StereoSteve",
+		})
+	}
+
+	// users: a typo in a one word query
+	{
+		status, body := testGet(t, app, "/v1/users/search?query=zerofanz")
+		require.Equal(t, 200, status)
+		jsonAssert(t, body, map[string]any{
+			"data.0.handle": "zerofans",
+		})
+	}
+
+	// tracks: a typo in the title
+	{
+		status, body := testGet(t, app, "/v1/tracks/search?query=penut+butter")
+		require.Equal(t, 200, status)
+		jsonAssert(t, body, map[string]any{
+			"data.#":       1,
+			"data.0.title": "peanut butter jam time",
+		})
+	}
+
+	// tracks: 'title by artist'
+	{
+		status, body := testGet(t, app, "/v1/tracks/search?query=sunny+side+by+stereosteve")
+		require.Equal(t, 200, status)
+		jsonAssert(t, body, map[string]any{
+			"data.0.title": "sunny side",
+		})
+	}
+
+	// tracks: a genre name finds tracks in that genre
+	{
+		status, body := testGet(t, app, "/v1/tracks/search?query=jazz")
+		require.Equal(t, 200, status)
+		jsonAssert(t, body, map[string]any{
+			"data.#":       1,
+			"data.0.title": "sunny side",
+		})
+	}
+
+	// users: a pasted profile link
+	{
+		status, body := testGet(t, app, "/v1/users/search?query="+url.QueryEscape("https://audius.co/aswascreates"))
+		require.Equal(t, 200, status)
+		jsonAssert(t, body, map[string]any{
+			"data.#":        1,
+			"data.0.handle": "aswascreates",
+		})
+	}
+
+	// tracks: sorting by date keeps title matches and drops loose ones
+	{
+		status, body := testGet(t, app, "/v1/tracks/search?query=mouse+trap&sort_method=recent")
+		require.Equal(t, 200, status)
+		jsonAssert(t, body, map[string]any{
+			"data.#":       1,
+			"data.0.title": "mouse trap",
+		})
+	}
+
+	// tracks: artist name while still typing it
+	{
+		status, body := testGet(t, app, "/v1/tracks/search?query=moni")
+		require.Equal(t, 200, status)
+		jsonAssert(t, body, map[string]any{
+			"data.#":       1,
+			"data.0.title": "circular thoughts",
 		})
 	}
 
@@ -553,4 +677,46 @@ func TestSearch(t *testing.T) {
 			"data.playlists.0.playlist_name": "Brooding Bangers",
 		})
 	}
+
+	// names match without their spaces, apostrophes or accents
+	matchesSquashed := func() {
+		for query, handle := range map[string]string{
+			"katoonthetrack": "KatoProducer",
+			"gunkys upris":   "gunky",
+			"beyonce":        "bey",
+		} {
+			status, body := testGet(t, app, "/v1/users/search?query="+url.QueryEscape(query))
+			require.Equal(t, 200, status)
+			jsonAssert(t, body, map[string]any{
+				"data.#":        1,
+				"data.0.handle": handle,
+			})
+		}
+	}
+	matchesSquashed()
+
+	// The first reindex after the switch to aliases finds plain indices called
+	// "users" etc. in the way and has to replace them.
+	// This lives in TestSearch because tests run in parallel and share one Elasticsearch.
+	for _, name := range []string{"users", "tracks", "playlists", "socials"} {
+		// wildcard deletes are off by default, so look the indices up by name
+		existing, err := app.esClient.Indices.Get([]string{name + "-*"})
+		require.NoError(t, err)
+		indices := map[string]any{}
+		require.NoError(t, json.NewDecoder(existing.Body).Decode(&indices))
+		for index := range indices {
+			_, err := app.esClient.Indices.Delete([]string{index})
+			require.NoError(t, err)
+		}
+		res, err := app.esClient.Indices.Create(name)
+		require.NoError(t, err)
+		require.False(t, res.IsError(), res.String())
+	}
+
+	esindexer.ReindexForTest(app.pool.Replicas[0], app.esClient)
+
+	res, err := app.esClient.Indices.GetAlias(app.esClient.Indices.GetAlias.WithName("users"))
+	require.NoError(t, err)
+	require.Equal(t, 200, res.StatusCode)
+	matchesSquashed()
 }

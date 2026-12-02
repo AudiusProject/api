@@ -1,8 +1,18 @@
 package esindexer
 
 var playlistsConfig = collectionConfig{
-	indexName: "playlists",
-	idColumn:  "playlist_id",
+	indexName:       "playlists",
+	idColumn:        "playlist_id",
+	updatedAtColumn: "playlists.updated_at",
+	mapping: `
+	{
+		"mappings": {
+			"properties": {
+				"title": ` + searchableText + `,
+				"user": ` + searchableUser + `
+			}
+		}
+	}`,
 	sql: `
 	SELECT
 		playlist_id,
