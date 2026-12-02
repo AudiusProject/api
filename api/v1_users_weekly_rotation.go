@@ -39,6 +39,19 @@ const (
 
 	// Long-form sets and DJ mixes stay in the mix but never open it.
 	weeklyRotationLongFormSeconds = 15 * 60
+
+	// An engager (saver or reposter) counts as established when their
+	// account is at least this old at the period start and their anti-abuse
+	// score (aggregate_user.score) is not negative.
+	weeklyRotationEstablishedAccountDays = 30
+
+	// A track with at least weeklyRotationMinEngagers saves and reposts is
+	// dropped when fewer than weeklyRotationMinEstablishedShare of them come
+	// from established accounts. Botnets push trending with likes and
+	// reposts from fresh accounts; real tracks with that much engagement
+	// have plenty from older ones. Tracks below the minimum aren't judged.
+	weeklyRotationMinEngagers         = 20
+	weeklyRotationMinEstablishedShare = 0.25
 )
 
 /*
@@ -86,6 +99,13 @@ FILTERS. Track liveness (is_delete / is_unlisted / is_available / stem_of),
 owner liveness (is_deactivated / is_available), gated tracks, own uploads,
 anything played, anything saved, anything in a recent mix, and anything
 older than weeklyRotationMaxAgeDays.
+
+ABUSE. Candidates come from weekly trending, which botnets game with plays,
+saves and reposts from freshly made accounts. Two filters keep that out:
+  - Owners with a negative anti-abuse score (aggregate_user.score < 0, the
+    same "shadowbanned" line comments and notifications use) are dropped.
+  - Tracks whose saves and reposts mostly come from new or negative-score
+    accounts are dropped; see weeklyRotationMinEngagers.
 
 DIVERSITY. One track per artist (For You allows 3). The first track is never
 longer than weeklyRotationLongFormSeconds, so the mix doesn't open with an
@@ -384,6 +404,39 @@ func (app *ApiServer) computeWeeklyRotationMix(
 		FROM candidates
 		ORDER BY track_id, (source = 'underground') DESC
 	),
+	-- Who saved and reposted each candidate, split by whether the account is
+	-- established. See ABUSE in the handler doc.
+	engagement AS (
+		SELECT
+			e.track_id,
+			COUNT(*) AS engagers,
+			COUNT(*) FILTER (
+				WHERE eu.created_at < @periodStart::timestamp
+				                      - MAKE_INTERVAL(days => @establishedDays::int)
+				  AND COALESCE(eau.score, 0) >= 0
+				  AND eu.is_deactivated = false
+			) AS established_engagers
+		FROM (
+			SELECT s.save_item_id AS track_id, s.user_id
+			FROM saves s
+			JOIN deduped d ON d.track_id = s.save_item_id
+			WHERE s.save_type = 'track'
+			  AND s.is_current = true
+			  AND s.is_delete = false
+
+			UNION ALL
+
+			SELECT r.repost_item_id AS track_id, r.user_id
+			FROM reposts r
+			JOIN deduped d ON d.track_id = r.repost_item_id
+			WHERE r.repost_type = 'track'
+			  AND r.is_current = true
+			  AND r.is_delete = false
+		) e
+		JOIN users eu ON eu.user_id = e.user_id AND eu.is_current = true
+		LEFT JOIN aggregate_user eau ON eau.user_id = e.user_id
+		GROUP BY e.track_id
+	),
 	filtered AS (
 		SELECT
 			t.track_id,
@@ -405,6 +458,8 @@ func (app *ApiServer) computeWeeklyRotationMix(
 		LEFT JOIN my_genre_affinity ga ON ga.genre = t.genre
 		LEFT JOIN follow_set fs ON fs.user_id = t.owner_id
 		LEFT JOIN my_artist_affinity aa ON aa.artist_id = t.owner_id
+		LEFT JOIN aggregate_user owner_au ON owner_au.user_id = t.owner_id
+		LEFT JOIN engagement eng ON eng.track_id = t.track_id
 		WHERE t.is_current = true
 		  AND t.is_delete = false
 		  AND t.is_unlisted = false
@@ -417,6 +472,12 @@ func (app *ApiServer) computeWeeklyRotationMix(
 		  AND u.is_current = true
 		  AND u.is_deactivated = false
 		  AND u.is_available = true
+		  AND COALESCE(owner_au.score, 0) >= 0
+		  AND (
+			COALESCE(eng.engagers, 0) < @minEngagers::int
+			OR eng.established_engagers::float8 / eng.engagers
+			   >= @minEstablishedShare::float8
+		  )
 		  AND NOT EXISTS (SELECT 1 FROM my_played mp WHERE mp.track_id = t.track_id)
 		  AND NOT EXISTS (SELECT 1 FROM my_saved ms WHERE ms.track_id = t.track_id)
 		  AND t.track_id <> ALL(@excludeTrackIds::int[])
@@ -487,6 +548,10 @@ func (app *ApiServer) computeWeeklyRotationMix(
 		"maxAgeDays":      weeklyRotationMaxAgeDays,
 		"jitterFloor":     weeklyRotationJitterFloor,
 		"jitterRange":     weeklyRotationJitterRange,
+
+		"establishedDays":     weeklyRotationEstablishedAccountDays,
+		"minEngagers":         weeklyRotationMinEngagers,
+		"minEstablishedShare": weeklyRotationMinEstablishedShare,
 	})
 	if err != nil {
 		return nil, err

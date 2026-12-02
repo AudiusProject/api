@@ -8,6 +8,7 @@ import (
 
 	"api.audius.co/api/dbv1"
 	"api.audius.co/database"
+	"api.audius.co/weeklyrotation"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -557,4 +558,66 @@ func TestV1UsersWeeklyRotationDoesNotOpenWithLongForm(t *testing.T) {
 	ids, err := app.getWeeklyRotationTrackIds(context.Background(), 1, 2026, 10, 30)
 	require.NoError(t, err)
 	assert.Equal(t, []int32{202, 200, 201}, ids)
+}
+
+// weeklyRotationEngagers seeds `count` accounts, made `ageDays` ago with the
+// given anti-abuse score, that each save trackId. Ids start at firstUserId.
+func weeklyRotationEngagers(fixtures database.FixtureMap, trackId, firstUserId, count, ageDays, score int) {
+	createdAt := time.Now().AddDate(0, 0, -ageDays)
+	if _, ok := fixtures["saves"]; !ok {
+		fixtures["saves"] = []map[string]any{}
+	}
+	for i := 0; i < count; i++ {
+		userId := firstUserId + i
+		handle := fmt.Sprintf("fan%d", userId)
+		fixtures["users"] = append(fixtures["users"], map[string]any{
+			"user_id": userId, "handle": handle, "handle_lc": handle,
+			"wallet": "0x" + padWallet(userId), "created_at": createdAt,
+		})
+		fixtures["aggregate_user"] = append(fixtures["aggregate_user"], map[string]any{
+			"user_id": userId, "follower_count": 0, "following_count": 0, "score": score,
+		})
+		fixtures["saves"] = append(fixtures["saves"], map[string]any{
+			"user_id": userId, "save_item_id": trackId, "save_type": "track", "created_at": createdAt,
+		})
+	}
+}
+
+// A track liked mostly by fresh accounts is botted and stays out; one with
+// the same engagement from established accounts stays in. A track with only
+// a few fresh fans isn't judged.
+func TestV1UsersWeeklyRotationDropsBottedEngagement(t *testing.T) {
+	app := emptyTestApp(t)
+	fixtures := weeklyRotationTrackFixtures([]map[string]any{
+		{"track_id": 200, "title": "botted", "save_count": 1000},
+		{"track_id": 201, "title": "real", "save_count": 30},
+		{"track_id": 202, "title": "new artist", "save_count": 5},
+		{"track_id": 203, "title": "flagged fans", "save_count": 1000},
+	})
+	weeklyRotationEngagers(fixtures, 200, 1000, 25, 3, 0)
+	weeklyRotationEngagers(fixtures, 200, 1100, 2, 400, 0)
+	weeklyRotationEngagers(fixtures, 201, 1200, 25, 400, 0)
+	weeklyRotationEngagers(fixtures, 202, 1300, 5, 3, 0)
+	weeklyRotationEngagers(fixtures, 203, 1400, 25, 400, -10)
+	database.Seed(app.pool.Replicas[0], fixtures)
+
+	year, week := weeklyrotation.Period(time.Now())
+	ids, err := app.getWeeklyRotationTrackIds(context.Background(), 1, year, week, 30)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int32{201, 202}, ids)
+}
+
+// Owners the anti-abuse score has flagged never appear.
+func TestV1UsersWeeklyRotationDropsFlaggedOwners(t *testing.T) {
+	app := emptyTestApp(t)
+	fixtures := weeklyRotationTrackFixtures([]map[string]any{
+		{"track_id": 200, "title": "flagged owner", "save_count": 1000},
+		{"track_id": 201, "title": "fine owner", "save_count": 10},
+	})
+	fixtures["aggregate_user"][1]["score"] = -100
+	database.Seed(app.pool.Replicas[0], fixtures)
+
+	ids, err := app.getWeeklyRotationTrackIds(context.Background(), 1, 2026, 10, 30)
+	require.NoError(t, err)
+	assert.Equal(t, []int32{201}, ids)
 }
