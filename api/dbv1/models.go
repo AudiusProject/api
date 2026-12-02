@@ -710,6 +710,16 @@ type AggregateDailyAppNameMetric struct {
 	UpdatedAt       time.Time   `json:"updated_at"`
 }
 
+// Plays per track per UTC day per listener city, excluding the track owner's own plays and plays with no city. Filled by jobs.CityPlaysJob.
+type AggregateDailyCityPlay struct {
+	PlayItemID int32       `json:"play_item_id"`
+	Day        pgtype.Date `json:"day"`
+	Country    string      `json:"country"`
+	Region     string      `json:"region"`
+	City       string      `json:"city"`
+	Count      int32       `json:"count"`
+}
+
 type AggregateDailyTotalUsersMetric struct {
 	ID            int32       `json:"id"`
 	Count         int32       `json:"count"`
@@ -1103,6 +1113,8 @@ type Chat struct {
 	LastMessageAt          time.Time   `json:"last_message_at"`
 	LastMessage            pgtype.Text `json:"last_message"`
 	LastMessageIsPlaintext pgtype.Bool `json:"last_message_is_plaintext"`
+	// True for group DMs (created with more than two members). Group chats never grant 1:1 messaging rights and never receive blasts.
+	IsGroup bool `json:"is_group"`
 }
 
 type ChatBan struct {
@@ -2860,6 +2872,17 @@ type UserPayoutWalletHistory struct {
 	Blocknumber         int32       `json:"blocknumber"`
 	BlockTimestamp      time.Time   `json:"block_timestamp"`
 	CreatedAt           time.Time   `json:"created_at"`
+}
+
+// Latest playback snapshot (track, position, queue, shuffle/repeat) published by any of a user's devices, for cross-device resume. Last write wins; version increments per write.
+type UserPlaybackState struct {
+	UserID     int32           `json:"user_id"`
+	DeviceID   string          `json:"device_id"`
+	DeviceName pgtype.Text     `json:"device_name"`
+	DeviceType pgtype.Text     `json:"device_type"`
+	State      json.RawMessage `json:"state"`
+	Version    int64           `json:"version"`
+	UpdatedAt  time.Time       `json:"updated_at"`
 }
 
 type UserPubkey struct {

@@ -6606,6 +6606,111 @@ paths:
         "500":
           description: Server error
           content: {}
+  /users/{id}/playback-state:
+    get:
+      tags:
+        - users
+      description:
+        Gets the latest playback snapshot (track, position, queue,
+        shuffle/repeat) published by any of the user's devices, for
+        cross-device resume. Private to the user. `data` is null if no device
+        has published one.
+      operationId: Get User Playback State
+      security:
+        - BearerAuth: []
+        - BasicAuth: []
+        - OAuth2:
+            - read
+      parameters:
+        - name: id
+          in: path
+          description: A User ID
+          required: true
+          schema:
+            type: string
+        - name: Encoded-Data-Message
+          in: header
+          description: The data that was signed by the user for signature recovery
+          schema:
+            type: string
+        - name: Encoded-Data-Signature
+          in: header
+          description: The signature of data, used for signature recovery
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/playback_state_response"
+        "400":
+          description: Bad request
+          content: {}
+        "401":
+          description: Unauthorized
+          content: {}
+        "403":
+          description: Forbidden
+          content: {}
+        "500":
+          description: Server error
+          content: {}
+    put:
+      tags:
+        - users
+      description:
+        Replaces the user's playback snapshot. Last write wins, ordered by
+        arrival at the server; the response carries the new version.
+      operationId: Update User Playback State
+      security:
+        - BearerAuth: []
+        - BasicAuth: []
+        - OAuth2:
+            - write
+      parameters:
+        - name: id
+          in: path
+          description: A User ID
+          required: true
+          schema:
+            type: string
+        - name: Encoded-Data-Message
+          in: header
+          description: The data that was signed by the user for signature recovery
+          schema:
+            type: string
+        - name: Encoded-Data-Signature
+          in: header
+          description: The signature of data, used for signature recovery
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/update_playback_state_request_body"
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/playback_state_response"
+        "400":
+          description: Bad request
+          content: {}
+        "401":
+          description: Unauthorized
+          content: {}
+        "403":
+          description: Forbidden
+          content: {}
+        "500":
+          description: Server error
+          content: {}
   /users/{id}/playlists:
     get:
       tags:
@@ -10949,6 +11054,60 @@ paths:
           content: {}
 components:
   schemas:
+    playback_state_response:
+      type: object
+      properties:
+        data:
+          $ref: "#/components/schemas/playback_state"
+    playback_state:
+      type: object
+      nullable: true
+      required:
+        - device_id
+        - state
+        - version
+        - updated_at
+      properties:
+        device_id:
+          type: string
+          description: Stable client-generated id of the device that published this snapshot
+        device_name:
+          type: string
+          nullable: true
+        device_type:
+          type: string
+          nullable: true
+          enum: [web, desktop, ios, android, other]
+        state:
+          type: object
+          additionalProperties: true
+          description: Client-defined playback snapshot
+        version:
+          type: integer
+          format: int64
+          description: Incremented by the server on every write
+        updated_at:
+          type: string
+          description: Server time of the last write
+    update_playback_state_request_body:
+      type: object
+      required:
+        - device_id
+        - state
+      properties:
+        device_id:
+          type: string
+          maxLength: 128
+        device_name:
+          type: string
+          maxLength: 128
+        device_type:
+          type: string
+          enum: [web, desktop, ios, android, other]
+        state:
+          type: object
+          additionalProperties: true
+          description: Client-defined playback snapshot (max 256kb)
     popular_genres_response:
       required:
         - data

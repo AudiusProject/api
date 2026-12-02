@@ -3,8 +3,8 @@
 --
 
 
--- Dumped from database version 17.11 (Debian 17.11-1.pgdg13+2)
--- Dumped by pg_dump version 17.11 (Debian 17.11-1.pgdg13+2)
+-- Dumped from database version 17.9 (Debian 17.9-1.pgdg13+1)
+-- Dumped by pg_dump version 17.9 (Debian 17.9-1.pgdg13+1)
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
@@ -6915,6 +6915,27 @@ ALTER SEQUENCE public.aggregate_daily_app_name_metrics_id_seq OWNED BY public.ag
 
 
 --
+-- Name: aggregate_daily_city_plays; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.aggregate_daily_city_plays (
+    play_item_id integer NOT NULL,
+    day date NOT NULL,
+    country text NOT NULL,
+    region text NOT NULL,
+    city text NOT NULL,
+    count integer NOT NULL
+);
+
+
+--
+-- Name: TABLE aggregate_daily_city_plays; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.aggregate_daily_city_plays IS 'Plays per track per UTC day per listener city, excluding the track owner''s own plays and plays with no city. Filled by jobs.CityPlaysJob.';
+
+
+--
 -- Name: aggregate_daily_total_users_metrics; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -7059,27 +7080,6 @@ CREATE SEQUENCE public.aggregate_monthly_app_name_metrics_id_seq
 --
 
 ALTER SEQUENCE public.aggregate_monthly_app_name_metrics_id_seq OWNED BY public.aggregate_monthly_app_name_metrics.id;
-
-
---
--- Name: aggregate_daily_city_plays; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.aggregate_daily_city_plays (
-    play_item_id integer NOT NULL,
-    day date NOT NULL,
-    country text NOT NULL,
-    region text NOT NULL,
-    city text NOT NULL,
-    count integer NOT NULL
-);
-
-
---
--- Name: TABLE aggregate_daily_city_plays; Type: COMMENT; Schema: public; Owner: -
---
-
-COMMENT ON TABLE public.aggregate_daily_city_plays IS 'Plays per track per UTC day per listener city, excluding the track owner''s own plays and plays with no city. Filled by jobs.CityPlaysJob.';
 
 
 --
@@ -11402,6 +11402,28 @@ CREATE TABLE public.user_payout_wallet_history (
 
 
 --
+-- Name: user_playback_state; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.user_playback_state (
+    user_id integer NOT NULL,
+    device_id text NOT NULL,
+    device_name text,
+    device_type text,
+    state jsonb NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: TABLE user_playback_state; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.user_playback_state IS 'Latest playback snapshot (track, position, queue, shuffle/repeat) published by any of a user''s devices, for cross-device resume. Last write wins; version increments per write.';
+
+
+--
 -- Name: user_pubkeys; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -11918,6 +11940,14 @@ ALTER TABLE ONLY public.aggregate_daily_app_name_metrics
 
 
 --
+-- Name: aggregate_daily_city_plays aggregate_daily_city_plays_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.aggregate_daily_city_plays
+    ADD CONSTRAINT aggregate_daily_city_plays_pkey PRIMARY KEY (play_item_id, day, country, region, city);
+
+
+--
 -- Name: aggregate_daily_total_users_metrics aggregate_daily_total_users_metrics_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11939,14 +11969,6 @@ ALTER TABLE ONLY public.aggregate_daily_unique_users_metrics
 
 ALTER TABLE ONLY public.aggregate_monthly_app_name_metrics
     ADD CONSTRAINT aggregate_monthly_app_name_metrics_pkey PRIMARY KEY (id);
-
-
---
--- Name: aggregate_daily_city_plays aggregate_daily_city_plays_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.aggregate_daily_city_plays
-    ADD CONSTRAINT aggregate_daily_city_plays_pkey PRIMARY KEY (play_item_id, day, country, region, city);
 
 
 --
@@ -13363,6 +13385,14 @@ ALTER TABLE ONLY public.user_listening_history
 
 ALTER TABLE ONLY public.user_payout_wallet_history
     ADD CONSTRAINT user_payout_wallet_history_pkey PRIMARY KEY (user_id, block_timestamp);
+
+
+--
+-- Name: user_playback_state user_playback_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_playback_state
+    ADD CONSTRAINT user_playback_state_pkey PRIMARY KEY (user_id);
 
 
 --
@@ -15476,6 +15506,7 @@ CREATE INDEX tracks_blocknumber_idx ON public.tracks USING btree (blocknumber);
 --
 
 CREATE INDEX tracks_feedback_requested_at_idx ON public.tracks USING btree (feedback_requested_at DESC, track_id DESC) WHERE ((feedback_requested_at IS NOT NULL) AND (is_current = true) AND (is_delete = false));
+
 
 --
 -- Name: tracks_isrc_normalized_idx; Type: INDEX; Schema: public; Owner: -
