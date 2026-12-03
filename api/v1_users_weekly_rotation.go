@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"api.audius.co/api/dbv1"
+	"api.audius.co/botfilter"
 	"api.audius.co/weeklyrotation"
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5"
@@ -86,6 +87,13 @@ FILTERS. Track liveness (is_delete / is_unlisted / is_available / stem_of),
 owner liveness (is_deactivated / is_available), gated tracks, own uploads,
 anything played, anything saved, anything in a recent mix, and anything
 older than weeklyRotationMaxAgeDays.
+
+ABUSE. Botted tracks are dropped by the botfilter rule (a flagged owner, or
+saves and reposts mostly from new or flagged accounts), counting all of a
+track's saves and reposts with account age taken at the period start. The
+trending job applies the same rule, so trending candidates arrive mostly
+clean; this repeats it for underground picks and for anything that slipped
+in between trending runs.
 
 DIVERSITY. One track per artist (For You allows 3). The first track is never
 longer than weeklyRotationLongFormSeconds, so the mix doesn't open with an
@@ -384,6 +392,8 @@ func (app *ApiServer) computeWeeklyRotationMix(
 		FROM candidates
 		ORDER BY track_id, (source = 'underground') DESC
 	),
+	-- Who saved and reposted each candidate. See ABUSE in the handler doc.
+	engagement AS (` + botfilter.EngagementSQL("deduped") + `),
 	filtered AS (
 		SELECT
 			t.track_id,
@@ -405,6 +415,8 @@ func (app *ApiServer) computeWeeklyRotationMix(
 		LEFT JOIN my_genre_affinity ga ON ga.genre = t.genre
 		LEFT JOIN follow_set fs ON fs.user_id = t.owner_id
 		LEFT JOIN my_artist_affinity aa ON aa.artist_id = t.owner_id
+		LEFT JOIN aggregate_user owner_au ON owner_au.user_id = t.owner_id
+		LEFT JOIN engagement eng ON eng.track_id = t.track_id
 		WHERE t.is_current = true
 		  AND t.is_delete = false
 		  AND t.is_unlisted = false
@@ -417,6 +429,8 @@ func (app *ApiServer) computeWeeklyRotationMix(
 		  AND u.is_current = true
 		  AND u.is_deactivated = false
 		  AND u.is_available = true
+		  AND ` + botfilter.OwnerOKSQL("owner_au") + `
+		  AND ` + botfilter.EngagementOKSQL("eng") + `
 		  AND NOT EXISTS (SELECT 1 FROM my_played mp WHERE mp.track_id = t.track_id)
 		  AND NOT EXISTS (SELECT 1 FROM my_saved ms WHERE ms.track_id = t.track_id)
 		  AND t.track_id <> ALL(@excludeTrackIds::int[])
@@ -478,16 +492,23 @@ func (app *ApiServer) computeWeeklyRotationMix(
 	LIMIT @limit
 	`
 
-	rows, err := app.pool.Query(ctx, sql, pgx.NamedArgs{
+	periodStart := weeklyrotation.PeriodStart(year, week)
+	args := pgx.NamedArgs{
 		"userId":          userId,
 		"seedKey":         fmt.Sprintf("%d:%d:%d", userId, year, week),
-		"periodStart":     weeklyrotation.PeriodStart(year, week),
+		"periodStart":     periodStart,
 		"excludeTrackIds": excludeTrackIds,
 		"limit":           weeklyRotationStoredSize,
 		"maxAgeDays":      weeklyRotationMaxAgeDays,
 		"jitterFloor":     weeklyRotationJitterFloor,
 		"jitterRange":     weeklyRotationJitterRange,
-	})
+	}
+	// All of a track's saves and reposts count, with account age taken at
+	// the period start so the mix stays the same for the whole week.
+	for k, v := range botfilter.Args(periodStart, time.Time{}) {
+		args[k] = v
+	}
+	rows, err := app.pool.Query(ctx, sql, args)
 	if err != nil {
 		return nil, err
 	}

@@ -6,9 +6,11 @@ import (
 	"sync"
 	"time"
 
+	"api.audius.co/botfilter"
 	"api.audius.co/config"
 	"api.audius.co/database"
 	"api.audius.co/logging"
+	"github.com/jackc/pgx/v5"
 	"go.uber.org/zap"
 )
 
@@ -265,7 +267,67 @@ func (j *TrendingJob) computeTrendingTracks(ctx context.Context, trendingType, v
 		}
 	}
 
+	if err := j.dropBottedTracks(ctx, tx, trendingType, version); err != nil {
+		return fmt.Errorf("drop botted tracks: %w", err)
+	}
+
 	return tx.Commit(ctx)
+}
+
+// dropBottedTracks removes week and month scores for tracks the botfilter
+// rule flags: a flagged owner, or saves and reposts in the last month mostly
+// from new or flagged accounts. Every trending reader (the trending and
+// underground endpoints, trending rewards, genre notifications, For You,
+// Weekly Rotation) reads these rows, so they all skip the track.
+//
+// Engagement is only checked for tracks with at least botfilter.MinEngagers
+// saves and reposts in the month window (trending_params' month counts),
+// since the rule never flags tracks below that; this keeps the hourly pass
+// to a few thousand index lookups instead of every scored track.
+func (j *TrendingJob) dropBottedTracks(ctx context.Context, tx pgx.Tx, trendingType, version string) error {
+	now := j.now().UTC()
+	args := botfilter.Args(now, now.AddDate(0, 0, -trendingMo))
+	args["trendingType"] = trendingType
+	args["trendingVersion"] = version
+
+	tag, err := tx.Exec(ctx, `
+		WITH scored AS (
+			SELECT DISTINCT tts.track_id, tp.owner_id,
+				tp.repost_month_count + tp.save_month_count AS month_engagement
+			FROM track_trending_scores tts
+			JOIN trending_params tp ON tp.track_id = tts.track_id
+			WHERE tts.type = @trendingType
+			  AND tts.version = @trendingVersion
+			  AND tts.time_range IN ('week', 'month')
+		),
+		engagement_candidates AS (
+			SELECT track_id FROM scored
+			WHERE month_engagement >= @botfilterMinEngagers::int
+		),
+		engagement AS (`+botfilter.EngagementSQL("engagement_candidates")+`),
+		botted AS (
+			SELECT s.track_id
+			FROM scored s
+			LEFT JOIN aggregate_user owner_au ON owner_au.user_id = s.owner_id
+			LEFT JOIN engagement eng ON eng.track_id = s.track_id
+			WHERE NOT (`+botfilter.OwnerOKSQL("owner_au")+`)
+			   OR NOT `+botfilter.EngagementOKSQL("eng")+`
+		)
+		DELETE FROM track_trending_scores tts
+		USING botted b
+		WHERE tts.track_id = b.track_id
+		  AND tts.type = @trendingType
+		  AND tts.version = @trendingVersion
+		  AND tts.time_range IN ('week', 'month')
+	`, args)
+	if err != nil {
+		return err
+	}
+	j.logger.Info("Dropped botted tracks from trending",
+		zap.String("type", trendingType),
+		zap.String("version", version),
+		zap.Int64("rows", tag.RowsAffected()))
+	return nil
 }
 
 func (j *TrendingJob) computeTrendingTrackAllTimeIfDue(ctx context.Context, trendingType, version string, p trackScoreParams) error {
