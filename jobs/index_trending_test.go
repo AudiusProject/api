@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -226,4 +227,83 @@ func TestTrendingJob_PrunesStaleRows(t *testing.T) {
 		WHERE track_id = 200 AND time_range IN ('week', 'month')
 	`).Scan(&nAfter))
 	assert.Equal(t, 0, nAfter, "stale rolling score rows must be pruned after the track leaves the source set")
+}
+
+// trendingEngagers seeds count users whose accounts are ageDays old, with the
+// given anti-abuse score, each saving trackId an hour ago. They carry a
+// profile and a follower so they add karma, like real engagers.
+func trendingEngagers(fixtures database.FixtureMap, trackId, firstUserId, count, ageDays, score int) {
+	now := time.Now()
+	for i := 0; i < count; i++ {
+		userId := firstUserId + i
+		fixtures["users"] = append(fixtures["users"], map[string]any{
+			"user_id": userId, "wallet": fmt.Sprintf("0x%040x", userId),
+			"handle": fmt.Sprintf("fan%d", userId), "handle_lc": fmt.Sprintf("fan%d", userId),
+			"cover_photo": "cover", "profile_picture": "profile", "bio": "bio",
+			"created_at": now.AddDate(0, 0, -ageDays),
+		})
+		fixtures["aggregate_user"] = append(fixtures["aggregate_user"], map[string]any{
+			"user_id": userId, "follower_count": 1, "score": score,
+		})
+		fixtures["saves"] = append(fixtures["saves"], map[string]any{
+			"user_id": userId, "save_item_id": trackId, "save_type": "track",
+			"created_at": now.Add(-time.Hour),
+		})
+	}
+}
+
+// TestTrendingJob_DropsBottedTracks checks the botfilter rule on week and
+// month trending: tracks pushed by new or flagged accounts, and tracks from
+// flagged owners, get no score; real and small tracks keep theirs.
+func TestTrendingJob_DropsBottedTracks(t *testing.T) {
+	pool := database.CreateTestDatabase(t, "test_jobs")
+	defer pool.Close()
+	ctx := context.Background()
+
+	now := time.Now()
+	track := func(id, owner int) map[string]any {
+		return map[string]any{
+			"track_id": id, "owner_id": owner, "title": fmt.Sprintf("T%d", id),
+			"release_date": now.Add(-2 * 24 * time.Hour),
+			"created_at":   now.Add(-2 * 24 * time.Hour),
+		}
+	}
+	fixtures := database.FixtureMap{
+		"users": {
+			{"user_id": 1, "wallet": "0x01", "name": "Artist", "created_at": now.AddDate(-1, 0, 0)},
+			{"user_id": 2, "wallet": "0x02", "name": "Flagged artist", "created_at": now.AddDate(-1, 0, 0)},
+		},
+		"aggregate_user": {
+			{"user_id": 1, "follower_count": 10, "score": 50},
+			{"user_id": 2, "follower_count": 10, "score": -100},
+		},
+		"tracks": {track(400, 1), track(401, 1), track(402, 1), track(403, 2), track(404, 1)},
+		"saves":  {},
+	}
+	trendingEngagers(fixtures, 400, 1000, 25, 2, 0)     // fresh accounts: botted
+	trendingEngagers(fixtures, 400, 1100, 2, 365, 0)    //   plus two real fans
+	trendingEngagers(fixtures, 401, 1200, 25, 365, 0)   // real fans: kept
+	trendingEngagers(fixtures, 402, 1300, 5, 2, 0)      // too few to judge: kept
+	trendingEngagers(fixtures, 403, 1400, 5, 365, 0)    // flagged owner: dropped
+	trendingEngagers(fixtures, 404, 1500, 25, 365, -10) // flagged fans: dropped
+	database.Seed(pool, fixtures)
+
+	job := NewTrendingJob(newTestConfig(), pool)
+	require.NoError(t, job.run(ctx))
+
+	for _, timeRange := range []string{"week", "month"} {
+		rows, err := pool.Query(ctx, `
+			SELECT track_id FROM track_trending_scores
+			WHERE type = 'TRACKS' AND version = 'pnagD' AND time_range = $1
+		`, timeRange)
+		require.NoError(t, err)
+		var ids []int32
+		for rows.Next() {
+			var id int32
+			require.NoError(t, rows.Scan(&id))
+			ids = append(ids, id)
+		}
+		require.NoError(t, rows.Err())
+		assert.ElementsMatch(t, []int32{401, 402}, ids, timeRange)
+	}
 }

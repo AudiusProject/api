@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"api.audius.co/api/dbv1"
+	"api.audius.co/botfilter"
 	"api.audius.co/weeklyrotation"
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5"
@@ -39,19 +40,6 @@ const (
 
 	// Long-form sets and DJ mixes stay in the mix but never open it.
 	weeklyRotationLongFormSeconds = 15 * 60
-
-	// An engager (saver or reposter) counts as established when their
-	// account is at least this old at the period start and their anti-abuse
-	// score (aggregate_user.score) is not negative.
-	weeklyRotationEstablishedAccountDays = 30
-
-	// A track with at least weeklyRotationMinEngagers saves and reposts is
-	// dropped when fewer than weeklyRotationMinEstablishedShare of them come
-	// from established accounts. Botnets push trending with likes and
-	// reposts from fresh accounts; real tracks with that much engagement
-	// have plenty from older ones. Tracks below the minimum aren't judged.
-	weeklyRotationMinEngagers         = 20
-	weeklyRotationMinEstablishedShare = 0.25
 )
 
 /*
@@ -100,12 +88,12 @@ owner liveness (is_deactivated / is_available), gated tracks, own uploads,
 anything played, anything saved, anything in a recent mix, and anything
 older than weeklyRotationMaxAgeDays.
 
-ABUSE. Candidates come from weekly trending, which botnets game with plays,
-saves and reposts from freshly made accounts. Two filters keep that out:
-  - Owners with a negative anti-abuse score (aggregate_user.score < 0, the
-    same "shadowbanned" line comments and notifications use) are dropped.
-  - Tracks whose saves and reposts mostly come from new or negative-score
-    accounts are dropped; see weeklyRotationMinEngagers.
+ABUSE. Botted tracks are dropped by the botfilter rule (a flagged owner, or
+saves and reposts mostly from new or flagged accounts), counting all of a
+track's saves and reposts with account age taken at the period start. The
+trending job applies the same rule, so trending candidates arrive mostly
+clean; this repeats it for underground picks and for anything that slipped
+in between trending runs.
 
 DIVERSITY. One track per artist (For You allows 3). The first track is never
 longer than weeklyRotationLongFormSeconds, so the mix doesn't open with an
@@ -404,39 +392,8 @@ func (app *ApiServer) computeWeeklyRotationMix(
 		FROM candidates
 		ORDER BY track_id, (source = 'underground') DESC
 	),
-	-- Who saved and reposted each candidate, split by whether the account is
-	-- established. See ABUSE in the handler doc.
-	engagement AS (
-		SELECT
-			e.track_id,
-			COUNT(*) AS engagers,
-			COUNT(*) FILTER (
-				WHERE eu.created_at < @periodStart::timestamp
-				                      - MAKE_INTERVAL(days => @establishedDays::int)
-				  AND COALESCE(eau.score, 0) >= 0
-				  AND eu.is_deactivated = false
-			) AS established_engagers
-		FROM (
-			SELECT s.save_item_id AS track_id, s.user_id
-			FROM saves s
-			JOIN deduped d ON d.track_id = s.save_item_id
-			WHERE s.save_type = 'track'
-			  AND s.is_current = true
-			  AND s.is_delete = false
-
-			UNION ALL
-
-			SELECT r.repost_item_id AS track_id, r.user_id
-			FROM reposts r
-			JOIN deduped d ON d.track_id = r.repost_item_id
-			WHERE r.repost_type = 'track'
-			  AND r.is_current = true
-			  AND r.is_delete = false
-		) e
-		JOIN users eu ON eu.user_id = e.user_id AND eu.is_current = true
-		LEFT JOIN aggregate_user eau ON eau.user_id = e.user_id
-		GROUP BY e.track_id
-	),
+	-- Who saved and reposted each candidate. See ABUSE in the handler doc.
+	engagement AS (` + botfilter.EngagementSQL("deduped") + `),
 	filtered AS (
 		SELECT
 			t.track_id,
@@ -472,12 +429,8 @@ func (app *ApiServer) computeWeeklyRotationMix(
 		  AND u.is_current = true
 		  AND u.is_deactivated = false
 		  AND u.is_available = true
-		  AND COALESCE(owner_au.score, 0) >= 0
-		  AND (
-			COALESCE(eng.engagers, 0) < @minEngagers::int
-			OR eng.established_engagers::float8 / eng.engagers
-			   >= @minEstablishedShare::float8
-		  )
+		  AND ` + botfilter.OwnerOKSQL("owner_au") + `
+		  AND ` + botfilter.EngagementOKSQL("eng") + `
 		  AND NOT EXISTS (SELECT 1 FROM my_played mp WHERE mp.track_id = t.track_id)
 		  AND NOT EXISTS (SELECT 1 FROM my_saved ms WHERE ms.track_id = t.track_id)
 		  AND t.track_id <> ALL(@excludeTrackIds::int[])
@@ -539,20 +492,23 @@ func (app *ApiServer) computeWeeklyRotationMix(
 	LIMIT @limit
 	`
 
-	rows, err := app.pool.Query(ctx, sql, pgx.NamedArgs{
+	periodStart := weeklyrotation.PeriodStart(year, week)
+	args := pgx.NamedArgs{
 		"userId":          userId,
 		"seedKey":         fmt.Sprintf("%d:%d:%d", userId, year, week),
-		"periodStart":     weeklyrotation.PeriodStart(year, week),
+		"periodStart":     periodStart,
 		"excludeTrackIds": excludeTrackIds,
 		"limit":           weeklyRotationStoredSize,
 		"maxAgeDays":      weeklyRotationMaxAgeDays,
 		"jitterFloor":     weeklyRotationJitterFloor,
 		"jitterRange":     weeklyRotationJitterRange,
-
-		"establishedDays":     weeklyRotationEstablishedAccountDays,
-		"minEngagers":         weeklyRotationMinEngagers,
-		"minEstablishedShare": weeklyRotationMinEstablishedShare,
-	})
+	}
+	// All of a track's saves and reposts count, with account age taken at
+	// the period start so the mix stays the same for the whole week.
+	for k, v := range botfilter.Args(periodStart, time.Time{}) {
+		args[k] = v
+	}
+	rows, err := app.pool.Query(ctx, sql, args)
 	if err != nil {
 		return nil, err
 	}
