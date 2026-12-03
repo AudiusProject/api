@@ -14,6 +14,12 @@
 // EstablishedAccountDays before the reference time, is not deactivated, and
 // has a non-negative anti-abuse score. Tracks below MinEngagers are not
 // judged on engagement.
+//
+// The trending job also drops tracks whose engagement is coordinated: at
+// least CoordinatedMinEngagers distinct engagers, of whom at least
+// CoordinatedShare also engaged one other judged track by a different owner
+// (see DistinctEngagersSQL). Weekly Rotation reads trending scores, so it
+// inherits that rule without running it per request.
 package botfilter
 
 import (
@@ -27,24 +33,16 @@ const (
 	EstablishedAccountDays = 30
 	MinEngagers            = 20
 	MinEstablishedShare    = 0.25
+
+	CoordinatedMinEngagers = 150
+	CoordinatedShare       = 0.95
 )
 
-// EngagementSQL returns the body of a CTE with one row per track in
-// candidates (any relation with a track_id column) that has saves or
-// reposts: (track_id, engagers, established_engagers). Only saves and
-// reposts made at or after @botfilterEngagedSince count. It needs the named
-// args from Args.
-func EngagementSQL(candidates string) string {
+// engagementRowsSQL returns a subquery with one (track_id, user_id) row per
+// save or repost of a track in candidates made at or after
+// @botfilterEngagedSince.
+func engagementRowsSQL(candidates string) string {
 	return fmt.Sprintf(`
-		SELECT
-			e.track_id,
-			COUNT(*) AS engagers,
-			COUNT(*) FILTER (
-				WHERE eu.created_at < @botfilterEstablishedBefore::timestamp
-				  AND COALESCE(eau.score, 0) >= 0
-				  AND eu.is_deactivated = false
-			) AS established_engagers
-		FROM (
 			SELECT s.save_item_id AS track_id, s.user_id
 			FROM saves s
 			JOIN %[1]s c ON c.track_id = s.save_item_id
@@ -62,11 +60,37 @@ func EngagementSQL(candidates string) string {
 			  AND r.is_current = true
 			  AND r.is_delete = false
 			  AND r.created_at >= @botfilterEngagedSince::timestamp
-		) e
+	`, candidates)
+}
+
+// EngagementSQL returns the body of a CTE with one row per track in
+// candidates (any relation with a track_id column) that has saves or
+// reposts: (track_id, engagers, established_engagers). Only saves and
+// reposts made at or after @botfilterEngagedSince count. It needs the named
+// args from Args.
+func EngagementSQL(candidates string) string {
+	return fmt.Sprintf(`
+		SELECT
+			e.track_id,
+			COUNT(*) AS engagers,
+			COUNT(*) FILTER (
+				WHERE eu.created_at < @botfilterEstablishedBefore::timestamp
+				  AND COALESCE(eau.score, 0) >= 0
+				  AND eu.is_deactivated = false
+			) AS established_engagers
+		FROM (%s) e
 		JOIN users eu ON eu.user_id = e.user_id AND eu.is_current = true
 		LEFT JOIN aggregate_user eau ON eau.user_id = e.user_id
 		GROUP BY e.track_id
-	`, candidates)
+	`, engagementRowsSQL(candidates))
+}
+
+// DistinctEngagersSQL returns the body of a CTE with one (track_id, user_id)
+// row per distinct account that saved or reposted a track in candidates at
+// or after @botfilterEngagedSince.
+func DistinctEngagersSQL(candidates string) string {
+	return fmt.Sprintf(`SELECT DISTINCT e.track_id, e.user_id FROM (%s) e`,
+		engagementRowsSQL(candidates))
 }
 
 // EngagementOKSQL is a boolean expression that is true when the row of the
@@ -95,5 +119,7 @@ func Args(asOf, engagedSince time.Time) pgx.NamedArgs {
 		"botfilterEngagedSince":        engagedSince,
 		"botfilterMinEngagers":         MinEngagers,
 		"botfilterMinEstablishedShare": MinEstablishedShare,
+		"botfilterCoordinatedMin":      CoordinatedMinEngagers,
+		"botfilterCoordinatedShare":    CoordinatedShare,
 	}
 }

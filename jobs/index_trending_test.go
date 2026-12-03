@@ -252,9 +252,21 @@ func trendingEngagers(fixtures database.FixtureMap, trackId, firstUserId, count,
 	}
 }
 
+// trendingSaves adds saves of trackId by the existing users firstUserId to
+// firstUserId+count-1.
+func trendingSaves(fixtures database.FixtureMap, trackId, firstUserId, count int) {
+	for i := 0; i < count; i++ {
+		fixtures["saves"] = append(fixtures["saves"], map[string]any{
+			"user_id": firstUserId + i, "save_item_id": trackId, "save_type": "track",
+			"created_at": time.Now().Add(-time.Hour),
+		})
+	}
+}
+
 // TestTrendingJob_DropsBottedTracks checks the botfilter rule on week and
 // month trending: tracks pushed by new or flagged accounts, and tracks from
-// flagged owners, get no score; real and small tracks keep theirs.
+// flagged owners, get no score; so do large tracks whose engagers almost all
+// engaged one other owner's track too. Real and small tracks keep theirs.
 func TestTrendingJob_DropsBottedTracks(t *testing.T) {
 	pool := database.CreateTestDatabase(t, "test_jobs")
 	defer pool.Close()
@@ -272,13 +284,20 @@ func TestTrendingJob_DropsBottedTracks(t *testing.T) {
 		"users": {
 			{"user_id": 1, "wallet": "0x01", "name": "Artist", "created_at": now.AddDate(-1, 0, 0)},
 			{"user_id": 2, "wallet": "0x02", "name": "Flagged artist", "created_at": now.AddDate(-1, 0, 0)},
+			{"user_id": 3, "wallet": "0x03", "name": "Artist 3", "created_at": now.AddDate(-1, 0, 0)},
+			{"user_id": 4, "wallet": "0x04", "name": "Artist 4", "created_at": now.AddDate(-1, 0, 0)},
 		},
 		"aggregate_user": {
 			{"user_id": 1, "follower_count": 10, "score": 50},
 			{"user_id": 2, "follower_count": 10, "score": -100},
+			{"user_id": 3, "follower_count": 10, "score": 50},
+			{"user_id": 4, "follower_count": 10, "score": 50},
 		},
-		"tracks": {track(400, 1), track(401, 1), track(402, 1), track(403, 2), track(404, 1)},
-		"saves":  {},
+		"tracks": {
+			track(400, 1), track(401, 1), track(402, 1), track(403, 2), track(404, 1),
+			track(405, 3), track(406, 4), track(407, 1), track(408, 3),
+		},
+		"saves": {},
 	}
 	trendingEngagers(fixtures, 400, 1000, 25, 2, 0)     // fresh accounts: botted
 	trendingEngagers(fixtures, 400, 1100, 2, 365, 0)    //   plus two real fans
@@ -286,6 +305,10 @@ func TestTrendingJob_DropsBottedTracks(t *testing.T) {
 	trendingEngagers(fixtures, 402, 1300, 5, 2, 0)      // too few to judge: kept
 	trendingEngagers(fixtures, 403, 1400, 5, 365, 0)    // flagged owner: dropped
 	trendingEngagers(fixtures, 404, 1500, 25, 365, -10) // flagged fans: dropped
+	trendingEngagers(fixtures, 405, 2000, 150, 365, 0)  // same 150 accounts on two
+	trendingSaves(fixtures, 406, 2000, 150)             //   owners' tracks: both dropped
+	trendingEngagers(fixtures, 407, 3000, 160, 365, 0)  // 100 of 160 shared: kept
+	trendingSaves(fixtures, 408, 3000, 100)             //   too few to judge: kept
 	database.Seed(pool, fixtures)
 
 	job := NewTrendingJob(newTestConfig(), pool)
@@ -304,6 +327,6 @@ func TestTrendingJob_DropsBottedTracks(t *testing.T) {
 			ids = append(ids, id)
 		}
 		require.NoError(t, rows.Err())
-		assert.ElementsMatch(t, []int32{401, 402}, ids, timeRange)
+		assert.ElementsMatch(t, []int32{401, 402, 407, 408}, ids, timeRange)
 	}
 }
