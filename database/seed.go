@@ -730,6 +730,15 @@ var (
 			"category":   nil,
 			"updated_at": time.Now(),
 		},
+		"user_playback_state": {
+			"user_id":     nil,
+			"device_id":   nil,
+			"device_name": nil,
+			"device_type": nil,
+			"state":       "{}",
+			"version":     1,
+			"updated_at":  time.Now(),
+		},
 		"dashboard_wallet_users": {
 			"wallet":      nil,
 			"user_id":     nil,

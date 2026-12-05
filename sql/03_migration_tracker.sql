@@ -3,8 +3,8 @@
 --
 
 
--- Dumped from database version 17.11 (Debian 17.11-1.pgdg13+2)
--- Dumped by pg_dump version 17.11 (Debian 17.11-1.pgdg13+2)
+-- Dumped from database version 17.9 (Debian 17.9-1.pgdg13+1)
+-- Dumped by pg_dump version 17.9 (Debian 17.9-1.pgdg13+1)
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
@@ -218,8 +218,12 @@ migrations/0239_saves_user_created_at_idx.sql	8a73b4eab0aa290ab720a706ec06e249	2
 migrations/0240_user_conversation_preferences.sql	76aa7750514e2a1c74ed3c31e1b55dcd	2026-09-10 19:20:26.092795+00
 functions/handle_playlist.sql	17abfed3041b8039dde8dfbfd025c5ff	2026-09-10 19:20:26.309846+00
 migrations/0241_weekly_rotation_mixes.sql	53690c9aa07d583a6f60452e8daf0926	2026-10-05 16:48:44.236686+00
-functions/chat_allowed.sql	96b6ddc1d82a52e55de7341383572805	2026-10-05 16:48:44.371948+00
 migrations/0242_new_chain_queue_cursor.sql	2643e6250dd6b3ca4abb00fd8f417fca	2026-10-09 07:47:54.649227+00
+migrations/0243_tracks_feedback_requested_at.sql	f7e8b9e6cc619e28818ec32e642958e3	2026-12-02 19:38:16.131498+00
+migrations/0244_chat_is_group.sql	5cb240f4d56225321ba7815d21109aac	2026-12-02 19:38:16.215151+00
+migrations/0245_aggregate_daily_city_plays.sql	e49cda842430a516e4304e1a1acf0ec7	2026-12-02 19:38:16.297922+00
+migrations/0246_user_playback_state.sql	5bd8ad43efb5c26636bb8f862e8bbaf9	2026-12-02 19:38:16.373207+00
+functions/chat_allowed.sql	42ab9df70eaaf4747ee1ab63d6f16b48	2026-12-02 19:38:16.493658+00
 \.
 
 

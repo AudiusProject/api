@@ -539,6 +539,8 @@ func NewApiServer(config config.Config) *ApiServer {
 		g.Get("/users/:userId/purchasers/count", app.v1UserPurchasersCount)
 		g.Get("/users/:userId/recommended-tracks", app.v1UsersRecommendedTracks)
 		g.Get("/users/:userId/now-playing", app.v1UsersNowPlaying)
+		g.Get("/users/:userId/playback-state", app.requireAuthMiddleware, app.requireAuthForUserId, app.v1UsersPlaybackState)
+		g.Put("/users/:userId/playback-state", app.requireAuthMiddleware, app.requireAuthForUserId, app.requireWriteScope, app.putV1UsersPlaybackState)
 		g.Get("/users/:userId/coins", app.v1UsersCoins)
 		g.Get("/users/:userId/coins/:mint", app.v1UsersCoin)
 		g.Get("/wallet/:walletId/coins", app.v1WalletCoins)
