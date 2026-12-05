@@ -408,8 +408,9 @@ func TestV1FeedForYou_GenreAffinityBoostsFavoredGenre(t *testing.T) {
 	// and outside every candidate source, so the only signal these
 	// plays add is genre. The plays are 30+ days old so the repeat
 	// penalty (14-day window) is not in play either.
-	plays := make([]map[string]any, 0, 5)
-	for i := 0; i < 5; i++ {
+	// 12 plays: enough to clear the cold-start threshold.
+	plays := make([]map[string]any, 0, 12)
+	for i := 0; i < 12; i++ {
 		plays = append(plays, map[string]any{
 			"id": i + 1, "user_id": 1, "play_item_id": 666,
 			"created_at": time.Now().Add(-time.Duration(30+i) * 24 * time.Hour),
@@ -488,4 +489,202 @@ func TestV1FeedForYou_PerArtistCapIsShared(t *testing.T) {
 	assert.LessOrEqualf(t, fromUser2, 1,
 		"max_per_artist=1 should produce at most 1 item from user 2 across track+playlist, got %d",
 		fromUser2)
+}
+
+// coldStartTrendingFixtures seeds a viewer (user 1) with no follows and
+// no plays, and a live trending list that is mostly electronic, like
+// production: six electronic-family tracks with the highest scores, then
+// two Hip-Hop/Rap and two Rock tracks. Every row carries a genre, the
+// way the live trending job writes them.
+func coldStartTrendingFixtures() database.FixtureMap {
+	now := time.Now()
+	type tr struct {
+		id    int
+		genre string
+		saves int
+	}
+	list := []tr{
+		{1001, "Electronic", 900}, {1002, "Dubstep", 850}, {1003, "House", 800},
+		{1004, "Techno", 750}, {1005, "Electronic", 700}, {1006, "Trap", 650},
+		{1007, "Hip-Hop/Rap", 300}, {1008, "Hip-Hop/Rap", 250},
+		{1009, "Rock", 200}, {1010, "Rock", 150},
+	}
+	users := []map[string]any{
+		{"user_id": 1, "handle": "newbie", "handle_lc": "newbie", "wallet": "0x0000000000000000000000000000000000000001"},
+	}
+	aggUsers := []map[string]any{{"user_id": 1, "follower_count": 0, "following_count": 1}}
+	tracks := []map[string]any{}
+	scores := []map[string]any{}
+	aggTracks := []map[string]any{}
+	aggPlays := []map[string]any{}
+	for i, x := range list {
+		owner := 100 + i
+		handle := fmt.Sprintf("artist%d", owner)
+		users = append(users, map[string]any{
+			"user_id": owner, "handle": handle, "handle_lc": handle,
+			"wallet": fmt.Sprintf("0x%040d", owner),
+		})
+		aggUsers = append(aggUsers, map[string]any{"user_id": owner, "follower_count": 5000, "following_count": 100})
+		tracks = append(tracks, map[string]any{
+			"track_id": x.id, "owner_id": owner, "title": fmt.Sprintf("t%d", x.id),
+			"genre": x.genre, "created_at": now.Add(-time.Duration(72+i) * time.Hour),
+		})
+		scores = append(scores, map[string]any{
+			"track_id": x.id, "genre": x.genre, "time_range": "week",
+			"score": float64(10_000 - i),
+		})
+		aggTracks = append(aggTracks, map[string]any{"track_id": x.id, "save_count": x.saves, "repost_count": 0})
+		aggPlays = append(aggPlays, map[string]any{"play_item_id": x.id, "count": x.saves * 10})
+	}
+	return database.FixtureMap{
+		"users":                 users,
+		"aggregate_user":        aggUsers,
+		"tracks":                tracks,
+		"track_trending_scores": scores,
+		"aggregate_track":       aggTracks,
+		"aggregate_plays":       aggPlays,
+	}
+}
+
+func feedForYouTrackIDs(t *testing.T, app *ApiServer, query string) []int32 {
+	t.Helper()
+	var resp struct {
+		Data []feedForYouItem
+	}
+	path := fmt.Sprintf("/v1/users/%s/feed/for-you?limit=20%s", trashid.MustEncodeHashID(1), query)
+	status, body := testGet(t, app, path, &resp)
+	require.Equal(t, 200, status, string(body))
+	ids := []int32{}
+	for _, it := range resp.Data {
+		if it.Type != "track" {
+			continue
+		}
+		var tr struct {
+			ID string `json:"id"`
+		}
+		require.NoError(t, json.Unmarshal(it.Item, &tr))
+		id, err := trashid.DecodeHashId(tr.ID)
+		require.NoError(t, err)
+		ids = append(ids, int32(id))
+	}
+	return ids
+}
+
+// TestV1FeedForYou_ReadsLiveTrendingRows asserts trending candidates come
+// from rows that carry a genre. Those are the live trending list; the
+// null-genre rows in production are years-old leftovers, and reading only
+// those gave new users a feed of 5-6-year-old tracks.
+func TestV1FeedForYou_ReadsLiveTrendingRows(t *testing.T) {
+	app := emptyTestApp(t)
+	app.skipAuthCheck = true
+	database.Seed(app.pool.Replicas[0], coldStartTrendingFixtures())
+
+	ids := feedForYouTrackIDs(t, app, "")
+	assert.Len(t, ids, 10, "every live trending track should reach a brand-new user")
+}
+
+// TestV1FeedForYou_ColdStartSpreadsGenres asserts a new user's first page
+// alternates genre families instead of opening with six electronic tracks
+// in a row.
+func TestV1FeedForYou_ColdStartSpreadsGenres(t *testing.T) {
+	app := emptyTestApp(t)
+	app.skipAuthCheck = true
+	database.Seed(app.pool.Replicas[0], coldStartTrendingFixtures())
+
+	ids := feedForYouTrackIDs(t, app, "")
+	require.GreaterOrEqual(t, len(ids), 5)
+	electronic := map[int32]bool{1001: true, 1002: true, 1003: true, 1004: true, 1005: true, 1006: true}
+	n := 0
+	for _, id := range ids[:5] {
+		if electronic[id] {
+			n++
+		}
+	}
+	assert.LessOrEqual(t, n, 3, "first five should not be mostly electronic: %v", ids)
+}
+
+// TestV1FeedForYou_ColdStartBoostsSignupGenres asserts genres passed as
+// ?genre= lead a new user's feed.
+func TestV1FeedForYou_ColdStartBoostsSignupGenres(t *testing.T) {
+	app := emptyTestApp(t)
+	app.skipAuthCheck = true
+	database.Seed(app.pool.Replicas[0], coldStartTrendingFixtures())
+
+	ids := feedForYouTrackIDs(t, app, "&genre=Rock&genre=Jazz")
+	require.NotEmpty(t, ids)
+	assert.Contains(t, []int32{1009, 1010}, ids[0], "a Rock track should lead: %v", ids)
+}
+
+// TestV1FeedForYou_CoSavedSource asserts tracks saved by people who
+// saved the same track as me reach my feed, even when they are not
+// trending and I don't follow their artist.
+func TestV1FeedForYou_CoSavedSource(t *testing.T) {
+	app := emptyTestApp(t)
+	app.skipAuthCheck = true
+
+	now := time.Now()
+	users := []map[string]any{}
+	for _, id := range []int{1, 10, 11, 12, 13} {
+		h := fmt.Sprintf("u%d", id)
+		users = append(users, map[string]any{"user_id": id, "handle": h, "handle_lc": h, "wallet": fmt.Sprintf("0x%040d", id)})
+	}
+	database.Seed(app.pool.Replicas[0], database.FixtureMap{
+		"users": users,
+		"tracks": []map[string]any{
+			{"track_id": 501, "owner_id": 10, "title": "seed", "created_at": now.Add(-48 * time.Hour)},
+			{"track_id": 502, "owner_id": 13, "title": "co-saved", "created_at": now.Add(-96 * time.Hour)},
+			{"track_id": 503, "owner_id": 13, "title": "saved once", "created_at": now.Add(-96 * time.Hour)},
+		},
+		"saves": []map[string]any{
+			{"user_id": 1, "save_item_id": 501, "save_type": "track"},
+			{"user_id": 11, "save_item_id": 501, "save_type": "track"},
+			{"user_id": 12, "save_item_id": 501, "save_type": "track"},
+			{"user_id": 11, "save_item_id": 502, "save_type": "track"},
+			{"user_id": 12, "save_item_id": 502, "save_type": "track"},
+			{"user_id": 11, "save_item_id": 503, "save_type": "track"},
+		},
+		"aggregate_plays": []map[string]any{
+			{"play_item_id": 502, "count": 500},
+			{"play_item_id": 503, "count": 500},
+		},
+	})
+
+	ids := feedForYouTrackIDs(t, app, "")
+	assert.Contains(t, ids, int32(502))
+	assert.NotContains(t, ids, int32(503), "a track only one co-saver saved is too weak a signal")
+	assert.NotContains(t, ids, int32(501), "already saved")
+}
+
+// TestV1FeedForYou_FollowedRepostsSource asserts tracks reposted in the
+// last 14 days by someone I follow reach my feed, like a new user who only
+// follows the Audius account. Un-reposted and older reposts don't.
+func TestV1FeedForYou_FollowedRepostsSource(t *testing.T) {
+	app := emptyTestApp(t)
+	app.skipAuthCheck = true
+
+	now := time.Now()
+	users := []map[string]any{}
+	for _, id := range []int{1, 51, 60} {
+		h := fmt.Sprintf("u%d", id)
+		users = append(users, map[string]any{"user_id": id, "handle": h, "handle_lc": h, "wallet": fmt.Sprintf("0x%040d", id)})
+	}
+	database.Seed(app.pool.Replicas[0], database.FixtureMap{
+		"users":   users,
+		"follows": []map[string]any{{"follower_user_id": 1, "followee_user_id": 51}},
+		"tracks": []map[string]any{
+			{"track_id": 601, "owner_id": 60, "title": "reposted", "created_at": now.Add(-20 * 24 * time.Hour)},
+			{"track_id": 602, "owner_id": 60, "title": "un-reposted", "created_at": now.Add(-20 * 24 * time.Hour)},
+			{"track_id": 603, "owner_id": 60, "title": "old repost", "created_at": now.Add(-40 * 24 * time.Hour)},
+		},
+		"reposts": []map[string]any{
+			{"user_id": 51, "repost_type": "track", "repost_item_id": 601, "created_at": now.Add(-2 * time.Hour)},
+			{"user_id": 51, "repost_type": "track", "repost_item_id": 602, "created_at": now.Add(-2 * time.Hour), "is_delete": true},
+			{"user_id": 51, "repost_type": "track", "repost_item_id": 603, "created_at": now.Add(-30 * 24 * time.Hour)},
+		},
+	})
+
+	ids := feedForYouTrackIDs(t, app, "")
+	assert.Contains(t, ids, int32(601))
+	assert.NotContains(t, ids, int32(602))
+	assert.NotContains(t, ids, int32(603))
 }

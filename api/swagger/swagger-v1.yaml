@@ -9843,7 +9843,8 @@ paths:
         playlists/albums (`{type, timestamp, item}` envelope), mirroring
         the chronological /v1/users/{id}/feed shape so clients can render
         both in a single ranked list. Twitter-style multi-source pipeline
-        — candidate retrieval (in-network, trending, underground) →
+        — candidate retrieval (in-network, co-saved, trending,
+        underground, per-genre trending sample) →
         linear ranking (recency decay × engagement × social affinity,
         weighted by source) → diversity (shared per-artist cap across
         tracks + collections + consecutive-same-artist lookahead).
@@ -9888,6 +9889,18 @@ paths:
             default: 3
             minimum: 1
             maximum: 10
+        - name: genre
+          in: query
+          description:
+            Genres the user picked at signup. Only used while the user has
+            fewer than 10 plays, to boost those genres on a new user's feed.
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 10
+            items:
+              type: string
         - name: user_id
           in: query
           description: The user ID of the user making the request
