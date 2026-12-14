@@ -180,6 +180,13 @@ func (app *ApiServer) getSignerFromOAuthToken(c *fiber.Ctx, token string) *Signe
 		return nil
 	}
 
+	// An OAuth token only authorizes its own user. If the request names a
+	// different user (?user_id=...), don't build a signer: otherwise the write
+	// would be signed by the app on behalf of someone the token never covered.
+	if myId, _ := c.Locals("myId").(int); myId != 0 && int32(myId) != entry.UserID {
+		return nil
+	}
+
 	// Look up api_secret for the client_id (developer app address = api_key)
 	clientID := strings.ToLower(entry.ClientID)
 	var apiSecret string
