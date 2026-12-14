@@ -113,6 +113,12 @@ func (rlm *RateLimitMiddleware) Middleware(apiServer *ApiServer) fiber.Handler {
 		if strings.HasPrefix(c.Path(), "/relay") {
 			return c.Next()
 		}
+		// The MCP server limits its own traffic per IP and per user. Its tool
+		// calls into /v1 would otherwise all share the MCP app's one signer
+		// identity here.
+		if apiServer != nil && apiServer.mcp != nil && apiServer.mcp.skipsRateLimit(c) {
+			return c.Next()
+		}
 
 		var identifier string
 		if apiServer != nil {
