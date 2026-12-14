@@ -1,0 +1,166 @@
+package api
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"api.audius.co/database"
+	"api.audius.co/trashid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func relatedTrackIDs(t *testing.T, app *ApiServer, seed int, query string) []int32 {
+	t.Helper()
+	var resp struct {
+		Data []struct {
+			ID string `json:"id"`
+		}
+	}
+	path := fmt.Sprintf("/v1/tracks/%s/related?limit=50%s", trashid.MustEncodeHashID(seed), query)
+	status, body := testGet(t, app, path, &resp)
+	require.Equal(t, 200, status, string(body))
+	ids := []int32{}
+	for _, tr := range resp.Data {
+		id, err := trashid.DecodeHashId(tr.ID)
+		require.NoError(t, err)
+		ids = append(ids, int32(id))
+	}
+	return ids
+}
+
+func relatedTestUsers(ids ...int) []map[string]any {
+	users := []map[string]any{}
+	for _, id := range ids {
+		h := fmt.Sprintf("u%d", id)
+		users = append(users, map[string]any{"user_id": id, "handle": h, "handle_lc": h, "wallet": fmt.Sprintf("0x%040d", id)})
+	}
+	return users
+}
+
+// Users 11-14 saved the seed 701. What else they saved decides the order:
+// 702 (3 of them) before 703 (2 of them); 704 (1 of them) is too weak a
+// signal; 705 was co-saved but has too few plays to rule out a save farm.
+// Then the seed artist's other tracks, then genre trending.
+func relatedFixtures() database.FixtureMap {
+	now := time.Now()
+	tracks := []map[string]any{
+		{"track_id": 701, "owner_id": 10, "title": "seed", "genre": "House"},
+		{"track_id": 702, "owner_id": 20, "title": "co-saved by 3", "genre": "Techno"},
+		{"track_id": 703, "owner_id": 21, "title": "co-saved by 2", "genre": "Techno"},
+		{"track_id": 704, "owner_id": 22, "title": "co-saved by 1", "genre": "Techno"},
+		{"track_id": 705, "owner_id": 23, "title": "co-saved, few plays", "genre": "Techno"},
+		{"track_id": 706, "owner_id": 10, "title": "same artist", "genre": "House"},
+		{"track_id": 707, "owner_id": 30, "title": "house trending", "genre": "House"},
+		{"track_id": 708, "owner_id": 31, "title": "rock trending", "genre": "Rock"},
+		{"track_id": 709, "owner_id": 20, "title": "deleted", "genre": "House", "is_delete": true},
+	}
+	saves := []map[string]any{}
+	for _, u := range []int{11, 12, 13, 14} {
+		saves = append(saves, map[string]any{"user_id": u, "save_item_id": 701, "save_type": "track"})
+	}
+	for _, s := range [][2]int{{11, 702}, {12, 702}, {13, 702}, {11, 703}, {12, 703}, {11, 704}, {11, 705}, {12, 705}, {11, 709}, {12, 709}} {
+		saves = append(saves, map[string]any{"user_id": s[0], "save_item_id": s[1], "save_type": "track", "created_at": now.Add(-time.Hour)})
+	}
+	plays := []map[string]any{}
+	for _, id := range []int{702, 703, 704, 706, 707, 708, 709} {
+		plays = append(plays, map[string]any{"play_item_id": id, "count": 500})
+	}
+	plays = append(plays, map[string]any{"play_item_id": 705, "count": 10})
+	return database.FixtureMap{
+		"users":           relatedTestUsers(1, 10, 11, 12, 13, 14, 20, 21, 22, 23, 30, 31),
+		"tracks":          tracks,
+		"saves":           saves,
+		"aggregate_plays": plays,
+		"aggregate_track": []map[string]any{
+			{"track_id": 702, "save_count": 3},
+			{"track_id": 703, "save_count": 2},
+		},
+		"track_trending_scores": []map[string]any{
+			{"track_id": 707, "genre": "House", "score": 100, "time_range": "week"},
+			{"track_id": 708, "genre": "Rock", "score": 90, "time_range": "week"},
+			{"track_id": 701, "genre": "House", "score": 80, "time_range": "week"},
+		},
+	}
+}
+
+func TestV1TrackRelated_RanksCoSavedFirst(t *testing.T) {
+	app := emptyTestApp(t)
+	app.skipAuthCheck = true
+	database.Seed(app.pool.Replicas[0], relatedFixtures())
+
+	ids := relatedTrackIDs(t, app, 701, "")
+	assert.Equal(t, []int32{702, 703, 706, 707, 708}, ids)
+}
+
+func TestV1TrackRelated_SkipsExclusionsAndRecentPlays(t *testing.T) {
+	app := emptyTestApp(t)
+	app.skipAuthCheck = true
+	database.Seed(app.pool.Replicas[0], relatedFixtures())
+	// Seeded after the aggregates: a play insert bumps aggregate_plays.
+	database.Seed(app.pool.Replicas[0], database.FixtureMap{"plays": {
+		{"id": 1, "user_id": 1, "play_item_id": 703, "created_at": time.Now().Add(-time.Hour)},
+		{"id": 2, "user_id": 1, "play_item_id": 706, "created_at": time.Now().Add(-30 * 24 * time.Hour)},
+	}})
+
+	query := fmt.Sprintf("&exclusion_list=%s&exclusion_list=%d&user_id=%s",
+		trashid.MustEncodeHashID(702), 707, trashid.MustEncodeHashID(1))
+	ids := relatedTrackIDs(t, app, 701, query)
+	assert.Equal(t, []int32{706, 708}, ids, "702 and 707 excluded; 703 played this week; 706 played a month ago is fine")
+}
+
+func TestV1TrackRelated_CapsTracksPerArtist(t *testing.T) {
+	app := emptyTestApp(t)
+	app.skipAuthCheck = true
+	fixtures := relatedFixtures()
+	for i := 0; i < 4; i++ {
+		id := 720 + i
+		fixtures["tracks"] = append(fixtures["tracks"], map[string]any{"track_id": id, "owner_id": 10, "title": fmt.Sprintf("more %d", i), "genre": "House"})
+		fixtures["aggregate_plays"] = append(fixtures["aggregate_plays"], map[string]any{"play_item_id": id, "count": 1000 + i})
+	}
+	database.Seed(app.pool.Replicas[0], fixtures)
+
+	ids := relatedTrackIDs(t, app, 701, "")
+	n := 0
+	for _, id := range ids {
+		if id == 706 || (id >= 720 && id <= 723) {
+			n++
+		}
+	}
+	assert.Equal(t, 2, n, "the seed artist gets two tracks at most: %v", ids)
+}
+
+func TestV1TrackRelated_Paging(t *testing.T) {
+	app := emptyTestApp(t)
+	app.skipAuthCheck = true
+	database.Seed(app.pool.Replicas[0], relatedFixtures())
+
+	var resp struct {
+		Data []struct {
+			ID string `json:"id"`
+		}
+	}
+	status, body := testGet(t, app, fmt.Sprintf("/v1/tracks/%s/related?limit=2&offset=2", trashid.MustEncodeHashID(701)), &resp)
+	require.Equal(t, 200, status, string(body))
+	require.Len(t, resp.Data, 2)
+	assert.Equal(t, trashid.MustEncodeHashID(706), resp.Data[0].ID)
+	assert.Equal(t, trashid.MustEncodeHashID(707), resp.Data[1].ID)
+}
+
+func TestV1TracksRecommended_HonorsExclusionList(t *testing.T) {
+	app := emptyTestApp(t)
+	app.skipAuthCheck = true
+	database.Seed(app.pool.Replicas[0], relatedFixtures())
+
+	var resp struct {
+		Data []struct {
+			ID string `json:"id"`
+		}
+	}
+	path := fmt.Sprintf("/v1/tracks/recommended?genre=House&limit=10&exclusion_list=%d", 707)
+	status, body := testGet(t, app, path, &resp)
+	require.Equal(t, 200, status, string(body))
+	require.Len(t, resp.Data, 1)
+	assert.Equal(t, trashid.MustEncodeHashID(701), resp.Data[0].ID)
+}
