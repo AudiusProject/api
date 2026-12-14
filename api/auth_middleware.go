@@ -245,6 +245,12 @@ func (app *ApiServer) authMiddleware(c *fiber.Ctx) error {
 		bearerToken = strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
 	}
 
+	// Earlier middlewares (rate limiting, metrics) call getApiSigner before
+	// resolveMyIdMiddleware sets myId from ?user_id, so an oauthScope they left
+	// behind was never checked against the requested user. Clear it and let the
+	// lookups below set it again only when the token matches myId.
+	c.Locals("oauthScope", nil)
+
 	// Start by trying to get the API key/secret from the Authorization header
 	signer, _ := app.getApiSigner(c)
 	myId := app.getMyId(c)
