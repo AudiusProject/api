@@ -339,6 +339,13 @@ func NewApiServer(config config.Config) *ApiServer {
 		newChainFlusher:         newChainFlusher,
 	}
 
+	// MCP server at /mcp. Off unless its config is set.
+	mcpSvc, err := newMcpService(app)
+	if err != nil {
+		logger.Fatal("invalid MCP config", zap.Error(err))
+	}
+	app.mcp = mcpSvc
+
 	// Set up a custom decoder for HashIds so they can be parsed in lists
 	// used in query parameters. Without this, the decoder doesn't know what
 	// to do to parse them into trashid.HashIds
@@ -412,6 +419,12 @@ func NewApiServer(config config.Config) *ApiServer {
 	}
 
 	app.Get("/", app.home)
+
+	// MCP routes sit ahead of the auth middlewares: /mcp checks its own bearer
+	// tokens, and its tools call the /v1 routes below, which run them.
+	if app.mcp != nil {
+		app.mcp.registerRoutes(app.App)
+	}
 
 	// Debug endpoints
 	app.Get("/debug/es", func(c *fiber.Ctx) error {
@@ -871,6 +884,7 @@ func NewApiServer(config config.Config) *ApiServer {
 
 type ApiServer struct {
 	*fiber.App
+	mcp                     *mcpService
 	config                  *config.Config
 	commsRpcProcessor       *comms.RPCProcessor
 	pool                    *dbv1.DBPools

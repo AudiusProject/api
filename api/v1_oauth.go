@@ -597,6 +597,12 @@ func (app *ApiServer) validateJWTIat(token string) error {
 // lookupOAuthAccessToken checks the cache first, then the database, for a valid access token.
 // Returns the cache entry and true if found and valid, false otherwise.
 func (app *ApiServer) lookupOAuthAccessToken(c *fiber.Ctx, token string) (oauthTokenCacheEntry, bool) {
+	return app.lookupOAuthAccessTokenCtx(c.Context(), token)
+}
+
+// lookupOAuthAccessTokenCtx is lookupOAuthAccessToken for callers outside a
+// fiber handler (the MCP server verifies tokens from a net/http handler).
+func (app *ApiServer) lookupOAuthAccessTokenCtx(ctx context.Context, token string) (oauthTokenCacheEntry, bool) {
 	// Check cache
 	if app.oauthTokenCache != nil {
 		if entry, ok := app.oauthTokenCache.Get(token); ok {
@@ -608,7 +614,7 @@ func (app *ApiServer) lookupOAuthAccessToken(c *fiber.Ctx, token string) (oauthT
 	var userID int32
 	var clientID, scope string
 	var expiresAt time.Time
-	err := app.pool.QueryRow(c.Context(), `
+	err := app.pool.QueryRow(ctx, `
 		SELECT user_id, client_id, scope, expires_at
 		FROM oauth_tokens
 		WHERE token = $1 AND token_type = 'access' AND is_revoked = false AND expires_at > NOW()

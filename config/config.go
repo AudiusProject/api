@@ -73,6 +73,20 @@ type Config struct {
 	UploadNodes []string
 	// Optional API secret to be used for api.audius.co frontends
 	AudiusApiSecret string
+	// MCP server (https://modelcontextprotocol.io) served at <MCPPublicURL>/mcp.
+	// Disabled unless MCPPublicURL, MCPClientID and MCPSigningSecret are all set.
+	//
+	// MCPPublicURL is this API's public origin, e.g. https://api.audius.co.
+	MCPPublicURL string
+	// MCPClientID is the address of the Audius-owned developer app that MCP
+	// sign-ins are issued to. Its redirect URIs must include
+	// <MCPPublicURL>/mcp/oauth/callback, and its api_secret must be stored on
+	// this server (api_keys) so MCP writes can be signed.
+	MCPClientID string
+	// MCPSigningSecret is an HMAC key (at least 32 bytes) for the MCP OAuth
+	// layer's sealed client ids, codes and state. Rotating it signs every MCP
+	// client out and makes registered clients register again.
+	MCPSigningSecret string
 	// Shared secret for notifications-dashboard (or other internal jobs) to read notification campaign push open counts
 	NotificationCampaignOpenMetricsSecret string
 	// Audius account user id. In the public remix-contests list, this account
@@ -162,6 +176,9 @@ var Cfg = Config{
 	UnsplashKeys:                          strings.Split(os.Getenv("unsplashKeys"), ","),
 	AudiusApiSecret:                       os.Getenv("audiusApiSecret"),
 	NotificationCampaignOpenMetricsSecret: os.Getenv("notificationCampaignOpenMetricsSecret"),
+	MCPPublicURL:                          strings.TrimSuffix(os.Getenv("mcpPublicUrl"), "/"),
+	MCPClientID:                           strings.ToLower(os.Getenv("mcpClientId")),
+	MCPSigningSecret:                      os.Getenv("mcpSigningSecret"),
 }
 
 func init() {
