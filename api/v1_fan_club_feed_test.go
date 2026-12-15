@@ -222,7 +222,7 @@ func TestFanClubFeed_IncludesTextPostWhenCommentRowPresent(t *testing.T) {
 
 	commentRow := map[string]any{
 		"comment_id":      910,
-		"user_id":         2,
+		"user_id":         1,
 		"entity_id":       1,
 		"entity_type":     "FanClub",
 		"text":            "hello fan club",
@@ -321,7 +321,7 @@ func TestFanClubFeed_FanWithoutBalanceGetsFeedWithRedactedText(t *testing.T) {
 		"comments": []map[string]any{
 			{
 				"comment_id":      920,
-				"user_id":         2,
+				"user_id":         1,
 				"entity_id":       1,
 				"entity_type":     "FanClub",
 				"text":            "secret post",
@@ -525,7 +525,7 @@ func TestFanClubFeed_ExternalSolanaWalletRevealsTextPost(t *testing.T) {
 		"comments": []map[string]any{
 			{
 				"comment_id":      930,
-				"user_id":         2,
+				"user_id":         1,
 				"entity_id":       1,
 				"entity_type":     "FanClub",
 				"text":            "holders only",
@@ -546,5 +546,55 @@ func TestFanClubFeed_ExternalSolanaWalletRevealsTextPost(t *testing.T) {
 		"data.0.item_type":       "text_post",
 		"data.0.comment.message": "holders only",
 		"data.0.comment.id":      enc930,
+	})
+}
+
+// Only the artist can write a top-level fan club post. A top-level post by
+// anyone else (written before the indexer enforced that) stays out of the feed.
+func TestFanClubFeed_HidesTopLevelPostsFromNonArtist(t *testing.T) {
+	app := emptyTestApp(t)
+	database.Seed(app.pool.Replicas[0], database.FixtureMap{
+		"users": testFanClubFeedBaseUsers(),
+		"artist_coins": {
+			{
+				"user_id":  1,
+				"mint":     testFanClubFeedMint,
+				"decimals": 6,
+				"ticker":   "FCT",
+			},
+		},
+		"comments": []map[string]any{
+			{
+				"comment_id":      960,
+				"user_id":         1,
+				"entity_id":       1,
+				"entity_type":     "FanClub",
+				"text":            "from the artist",
+				"is_members_only": false,
+				"created_at":      "2020-06-01 00:00:00",
+			},
+			{
+				"comment_id":      961,
+				"user_id":         2,
+				"entity_id":       1,
+				"entity_type":     "FanClub",
+				"text":            "posted by a fan",
+				"is_members_only": false,
+				"created_at":      "2020-06-02 00:00:00",
+			},
+		},
+	})
+
+	status, body := testGet(t, app, testFanClubFeedURL(0, "sort_method=newest"))
+	require.Equal(t, 200, status, string(body))
+
+	enc960, err := trashid.EncodeHashId(960)
+	require.NoError(t, err)
+
+	jsonAssert(t, body, map[string]any{
+		"data.#":                 1,
+		"data.0.item_type":       "text_post",
+		"data.0.comment.id":      enc960,
+		"data.0.comment.message": "from the artist",
 	})
 }

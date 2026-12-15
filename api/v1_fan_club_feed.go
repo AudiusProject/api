@@ -80,6 +80,8 @@ eligible_comments AS (
 		AND coin.owner_id != comments.user_id
 	)
 	WHERE comments.entity_id = coin.owner_id
+		-- Only the artist can start a top-level fan club post.
+		AND comments.user_id = coin.owner_id
 		AND NOT EXISTS (
 			SELECT 1 FROM comment_threads ct WHERE ct.comment_id = comments.comment_id
 		)
