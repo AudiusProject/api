@@ -301,38 +301,11 @@ func (j *TrendingJob) dropBottedTracks(ctx context.Context, tx pgx.Tx, trendingT
 			  AND tts.time_range IN ('week', 'month')
 		),
 		engagement_candidates AS (
-			SELECT track_id FROM scored
+			SELECT track_id, owner_id FROM scored
 			WHERE month_engagement >= @botfilterMinEngagers::int
 		),
 		engagement AS (`+botfilter.EngagementSQL("engagement_candidates")+`),
-		engagers AS (`+botfilter.DistinctEngagersSQL("engagement_candidates")+`),
-		engager_counts AS (
-			SELECT track_id, COUNT(*) AS n FROM engagers
-			GROUP BY track_id
-			HAVING COUNT(*) >= @botfilterMinEngagers::int
-		),
-		judged_engagers AS (
-			SELECT DISTINCT e.track_id, e.user_id, s.owner_id
-			FROM engagers e
-			JOIN engager_counts USING (track_id)
-			JOIN scored s USING (track_id)
-		),
-		shared AS (
-			SELECT a.track_id, b.track_id AS other_track_id, COUNT(*) AS n
-			FROM judged_engagers a
-			JOIN engager_counts ac ON ac.track_id = a.track_id
-			  AND ac.n >= @botfilterCoordinatedMin::int
-			JOIN judged_engagers b ON b.user_id = a.user_id
-			  AND b.owner_id <> a.owner_id
-			GROUP BY a.track_id, b.track_id
-		),
-		coordinated AS (
-			SELECT sh.track_id
-			FROM shared sh
-			JOIN engager_counts ec ON ec.track_id = sh.track_id
-			GROUP BY sh.track_id, ec.n
-			HAVING MAX(sh.n)::float8 / ec.n >= @botfilterCoordinatedShare::float8
-		),
+		coordinated AS (`+botfilter.CoordinatedSQL("engagement_candidates")+`),
 		botted AS (
 			SELECT s.track_id
 			FROM scored s
