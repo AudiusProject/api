@@ -92,12 +92,14 @@ go build -o api main.go
 time ./api reindex
 ```
 
-You can also specify specific indexes. If you change the mapping you can add `drop`:
+You can also specify specific indexes:
 
 ```
 go build -o api main.go
-time ./api reindex drop playlists
+time ./api reindex playlists
 ```
+
+A reindex builds a new index (`playlists-<timestamp>`) next to the live one and moves the `playlists` alias to it when it is complete, so search stays up and a mapping change needs nothing extra.
 
 ### Re-index in stage or prod
 

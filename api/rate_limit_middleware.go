@@ -9,7 +9,6 @@ import (
 
 	"api.audius.co/utils"
 	"github.com/gofiber/fiber/v2"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/maypok86/otter"
 	"go.uber.org/zap"
@@ -112,6 +111,12 @@ func (rlm *RateLimitMiddleware) Middleware(apiServer *ApiServer) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		// Skip rate limiting for relay endpoints
 		if strings.HasPrefix(c.Path(), "/relay") {
+			return c.Next()
+		}
+		// The MCP server limits its own traffic per IP and per user. Its tool
+		// calls into /v1 would otherwise all share the MCP app's one signer
+		// identity here.
+		if apiServer != nil && apiServer.mcp != nil && apiServer.mcp.skipsRateLimit(c) {
 			return c.Next()
 		}
 
@@ -242,7 +247,7 @@ func (rlm *RateLimitMiddleware) getLimits(ctx context.Context, identifier string
 		FROM api_keys
 		WHERE api_key = $1
 	`, identifier).Scan(&rpsVal, &rpmVal)
-	if err == pgx.ErrNoRows || err != nil {
+	if err != nil {
 		return 0, 0, true
 	}
 	rlm.limitsCache.Set(identifier, apiKeysLimits{RPS: rpsVal, RPM: rpmVal})

@@ -84,7 +84,9 @@ func NewProcessor(pool *dbv1.DBPools, writePool *pgxpool.Pool, config *config.Co
 	}
 
 	if config.CommsMessagePush && writePool != nil {
-		proc.startPgNotifyListeners()
+		if err := proc.startPgNotifyListeners(); err != nil {
+			return nil, err
+		}
 	}
 
 	return proc, nil
@@ -120,7 +122,10 @@ func (proc *RPCProcessor) Apply(ctx context.Context, rpcLog *RpcLog) error {
 	var err error
 
 	var exists int
-	proc.pool.QueryRow(ctx, `select count(*) from rpc_log where sig = $1`, rpcLog.Sig).Scan(&exists)
+	if err := proc.pool.QueryRow(ctx, `select count(*) from rpc_log where sig = $1`, rpcLog.Sig).Scan(&exists); err != nil {
+		// Not fatal: the rpc_log insert below also guards against duplicates
+		logger.Warn("failed to check rpc_log for duplicate", zap.Error(err))
+	}
 	if exists == 1 {
 		logger.Debug("rpc already in log, skipping duplicate", zap.String("sig", rpcLog.Sig))
 		return nil
@@ -189,7 +194,7 @@ func (proc *RPCProcessor) Apply(ctx context.Context, rpcLog *RpcLog) error {
 		if err != nil {
 			return err
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 
 		logger.Debug("begin tx", zap.Duration("took", takeSplit()), zap.String("sig", rpcLog.Sig))
 
@@ -223,6 +228,16 @@ func (proc *RPCProcessor) Apply(ctx context.Context, rpcLog *RpcLog) error {
 				return err
 			}
 			err = chatDelete(tx, ctx, userId, params.ChatID, messageTs)
+			if err != nil {
+				return err
+			}
+		case RPCMethodChatLeave:
+			var params ChatLeaveRPCParams
+			err = json.Unmarshal(rawRpc.Params, &params)
+			if err != nil {
+				return err
+			}
+			err = chatLeave(tx, ctx, userId, params.ChatID)
 			if err != nil {
 				return err
 			}
@@ -431,7 +446,9 @@ func (proc *RPCProcessor) startPgNotifyListeners() error {
 			if err != nil {
 				return nil, err
 			}
-			return conn.Conn(), nil
+			// Hijack removes the connection from the pool: the listener owns it
+			// and closes it on reconnect, so it must not hold a pool slot.
+			return conn.Hijack(), nil
 		},
 		LogError: func(ctx context.Context, err error) {
 			proc.logger.Error("Comms RPC pg_notify listener error", zap.Error(err))
@@ -501,7 +518,14 @@ func (proc *RPCProcessor) handleChatMessageInserted(ctx context.Context, notific
 	}
 
 	// Get chat members to notify
-	userRows, err := proc.writePool.Query(ctx, `select user_id from chat_member where chat_id = $1 and is_hidden = false`, chatMessage.ChatID)
+	// skip members who blocked the sender (possible in groups)
+	userRows, err := proc.writePool.Query(ctx, `
+		select user_id from chat_member
+		where chat_id = $1 and is_hidden = false
+		and not exists (
+			select 1 from chat_blocked_users b
+			where b.blocker_user_id = chat_member.user_id and b.blockee_user_id = $2
+		)`, chatMessage.ChatID, chatMessage.UserID)
 	if err != nil {
 		proc.logger.Error("failed to load chat members for websocket push " + err.Error())
 		return err

@@ -34,7 +34,16 @@ func (app *ApiServer) getChat(c *fiber.Ctx) error {
 		FROM chat_member m
 		WHERE m.chat_id = chat.chat_id
 	)::jsonb AS members,
-	ucp.category::text AS category
+	ucp.category::text AS category,
+	chat.is_group,
+	-- Whether the viewer has sent a message of their own (not a blast copy)
+	-- in this chat. Uncategorized chats they replied to sit in Priority.
+	EXISTS (
+		SELECT 1 FROM chat_message cm
+		WHERE cm.chat_id = chat.chat_id
+			AND cm.user_id = @user_id
+			AND cm.blast_id IS NULL
+	) AS has_replied
 	FROM chat_member
 	JOIN chat ON chat.chat_id = chat_member.chat_id
 	LEFT JOIN user_conversation_preferences ucp
@@ -63,7 +72,9 @@ func (app *ApiServer) getChat(c *fiber.Ctx) error {
 			audience_content_type,
 			audience_content_id,
 			json_build_array()::jsonb AS members,
-			NULL::text AS category
+			NULL::text AS category,
+			FALSE AS is_group,
+			TRUE AS has_replied
 		FROM chat_blast b
 		WHERE from_user_id = @user_id
 			AND concat_ws(':', audience, audience_content_type,
@@ -91,7 +102,13 @@ func (app *ApiServer) getChat(c *fiber.Ctx) error {
 		return err
 	}
 
-	rawRows, err := app.pool.Query(c.Context(), sql, pgx.NamedArgs{
+	// Clients fetch a chat right after creating it, and the read replica can
+	// lag the write by up to a second, so read from the primary.
+	query := app.pool.Query
+	if app.writePool != nil {
+		query = app.writePool.Query
+	}
+	rawRows, err := query(c.Context(), sql, pgx.NamedArgs{
 		"user_id": userId,
 		"chat_id": params.ChatID,
 	})

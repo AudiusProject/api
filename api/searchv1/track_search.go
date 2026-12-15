@@ -1,7 +1,6 @@
 package searchv1
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/aquasecurity/esquery"
@@ -28,32 +27,8 @@ func (q *TrackSearchQuery) Map() map[string]any {
 
 	if q.IsTagSearch {
 		builder.Must(esquery.MultiMatch().Query(q.Query).Fields("tags").Type(esquery.MatchTypeBoolPrefix))
-	} else if q.Query != "" {
-		builder.Must(
-			esquery.MultiMatch().
-				Query(q.Query).
-				Fields("title^10", "suggest", "tags").
-				MinimumShouldMatch("100%").
-				Fuzziness("AUTO").
-				Type(esquery.MatchTypeBoolPrefix),
-		)
-
-		// for exact title / handle / artist name match
-		builder.Should(
-			esquery.MultiMatch().Query(q.Query).
-				Fields("title^10", "user.name", "user.handle").
-				Boost(10).
-				Operator(esquery.OperatorAnd),
-		)
-
-		// exact match, but remove spaces from query
-		// so 'Pure Component' ranks 'PureComponent' higher
-		builder.Should(
-			esquery.MultiMatch().Query(strings.ReplaceAll(q.Query, " ", "")).
-				Fields("title^10", "user.name", "user.handle").
-				Boost(10).
-				Operator(esquery.OperatorAnd),
-		)
+	} else if hasQuery(q.Query) {
+		builder.Must(titleTiers(q.Query, 8, "tags", "genre", "mood"))
 	} else {
 		builder.Must(esquery.MatchAll())
 	}
@@ -107,46 +82,32 @@ func (q *TrackSearchQuery) Map() map[string]any {
 	}
 
 	if q.OnlyVerified {
-		builder.Must(esquery.Term("user.is_verified", true))
-	} else {
-		builder.Should(esquery.Term("user.is_verified", true))
-	}
-
-	// boost tracks that are saved / reposted
-	if q.MyID > 0 {
-		builder.Should(esquery.CustomQuery(map[string]any{
-			"terms": map[string]any{
-				"_id": map[string]any{
-					"index": "socials",
-					"id":    fmt.Sprintf("%d", q.MyID),
-					"path":  "reposted_track_ids",
-				},
-				"boost": 1000,
-			},
-		}))
-
-		builder.Should(esquery.CustomQuery(map[string]any{
-			"terms": map[string]any{
-				"_id": map[string]any{
-					"index": "socials",
-					"id":    fmt.Sprintf("%d", q.MyID),
-					"path":  "saved_track_ids",
-				},
-				"boost": 1000,
-			},
-		}))
+		builder.Filter(esquery.Term("user.is_verified", true))
 	}
 
 	return builder.Map()
 }
 
 func (q *TrackSearchQuery) DSL() string {
-	switch q.SortMethod {
-	case "recent":
-		return sortWithField(q.Map(), "created_at", "desc")
-	case "popular":
-		return BuildFunctionScoreDSL("play_count", 200, q.Map())
-	default:
-		return BuildFunctionScoreDSL("repost_count", 20, q.Map())
+	inner := q.Map()
+	if q.SortMethod == "recent" {
+		return sortWithField(inner, "created_at", "desc", recentMinScore(q.Query))
 	}
+
+	popularity := popularityFunction("repost_count")
+	if q.SortMethod == "popular" {
+		popularity = countFunction("play_count")
+	}
+	functions := []dsl{
+		popularity,
+		weightFunction(1.5, dsl{"term": dsl{"user.is_verified": true}}),
+	}
+	// boost tracks that are saved / reposted
+	if q.MyID > 0 {
+		functions = append(functions, weightFunction(3, anyOf(
+			socialsLookup(q.MyID, "reposted_track_ids"),
+			socialsLookup(q.MyID, "saved_track_ids"),
+		)))
+	}
+	return functionScoreDSL(inner, functions...)
 }

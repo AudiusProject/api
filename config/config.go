@@ -73,12 +73,26 @@ type Config struct {
 	UploadNodes []string
 	// Optional API secret to be used for api.audius.co frontends
 	AudiusApiSecret string
+	// MCP server (https://modelcontextprotocol.io) served at <MCPPublicURL>/mcp.
+	// Disabled unless MCPPublicURL, MCPClientID and MCPSigningSecret are all set.
+	//
+	// MCPPublicURL is this API's public origin, e.g. https://api.audius.co.
+	MCPPublicURL string
+	// MCPClientID is the address of the Audius-owned developer app that MCP
+	// sign-ins are issued to. Its redirect URIs must include
+	// <MCPPublicURL>/mcp/oauth/callback, and its api_secret must be stored on
+	// this server (api_keys) so MCP writes can be signed.
+	MCPClientID string
+	// MCPSigningSecret is an HMAC key (at least 32 bytes) for the MCP OAuth
+	// layer's sealed client ids, codes and state. Rotating it signs every MCP
+	// client out and makes registered clients register again.
+	MCPSigningSecret string
 	// Shared secret for notifications-dashboard (or other internal jobs) to read notification campaign push open counts
 	NotificationCampaignOpenMetricsSecret string
-	// Audius account user id. In the public remix-contests list, hosts followed
-	// by this account sort ahead of other hosts within both the open and ended
-	// groups. Zero (the default when the env var is unset) disables follow-based
-	// prioritization (the list reduces to open-before-ended).
+	// Audius account user id. In the public remix-contests list, this account
+	// and the hosts it follows sort ahead of other hosts within both the open
+	// and ended groups. Defaults to the Audius account in prod; zero elsewhere
+	// unless featuredAudienceUserId is set.
 	FeaturedAudienceUserID int32
 
 	// PlayRoutingHosts, when non-empty, are tried first when resolving a track
@@ -95,6 +109,10 @@ type Config struct {
 	// as rollback anchors; empty everywhere else. Remove the prod entry at the
 	// cutover. See cmd/genesis-writer/ROLLOUT.md, Runbook steps 5 and 13.
 	PlayRoutingHosts []string
+
+	// WaveformHosts are asked for /waveform/:cid before the rendezvous hosts.
+	// Few nodes compute waveforms, so this names the ones that do.
+	WaveformHosts []string
 
 	// Indexer cutover bounds. Both default to 0, meaning "unset" — the ETL
 	// treats a zero start as "resume from where you left off" and a zero end as
@@ -138,6 +156,9 @@ var Cfg = Config{
 	UnsplashKeys:                          strings.Split(os.Getenv("unsplashKeys"), ","),
 	AudiusApiSecret:                       os.Getenv("audiusApiSecret"),
 	NotificationCampaignOpenMetricsSecret: os.Getenv("notificationCampaignOpenMetricsSecret"),
+	MCPPublicURL:                          strings.TrimSuffix(os.Getenv("mcpPublicUrl"), "/"),
+	MCPClientID:                           strings.ToLower(os.Getenv("mcpClientId")),
+	MCPSigningSecret:                      os.Getenv("mcpSigningSecret"),
 }
 
 func init() {
@@ -245,6 +266,7 @@ func init() {
 	case "prod":
 		fallthrough
 	case "production":
+		Cfg.FeaturedAudienceUserID = 51
 		Cfg.OpenAudioURLs = []string{
 			"rpc.audius.co",
 		}
@@ -286,6 +308,9 @@ func init() {
 		Cfg.PlayRoutingHosts = []string{
 			"creatornode.audius.co",
 			"v.monophonic.digital",
+		}
+		Cfg.WaveformHosts = []string{
+			"https://audius.rickyrombo.com",
 		}
 		Cfg.UploadNodes = ProdUploadNodes
 		Cfg.Rewards = core_config.MakeRewards(core_config.ProdClaimAuthorities, core_config.ProdRewardExtensions)

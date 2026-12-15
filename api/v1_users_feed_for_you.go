@@ -1,6 +1,8 @@
 package api
 
 import (
+	"sort"
+	"strings"
 	"time"
 
 	"api.audius.co/api/dbv1"
@@ -12,7 +14,15 @@ type GetUsersFeedForYouParams struct {
 	Limit        int `query:"limit" default:"25" validate:"min=1,max=100"`
 	Offset       int `query:"offset" default:"0" validate:"min=0,max=200"`
 	MaxPerArtist int `query:"max_per_artist" default:"3" validate:"min=1,max=10"`
+	// Genres the user picked at signup. Only used while the user has
+	// too little listening history to personalize from.
+	Genres []string `query:"genre" validate:"max=10"`
 }
+
+// coldStartPlayThreshold is the number of plays below which a user is
+// treated as new: their own genre mix is too thin to trust, so the feed
+// leans on signup genres and spreads across genres instead.
+const coldStartPlayThreshold = 10
 
 // v1FeedForYou returns a personalized "For You" feed for the user
 // identified in the path. The response is a heterogenous list of
@@ -32,6 +42,9 @@ type GetUsersFeedForYouParams struct {
 //     capped:
 //     - cand_in_network_track       — tracks uploaded in the last 14 days
 //     by users I follow. Capped at 200.
+//     - cand_in_network_repost_track — tracks reposted in the last 14
+//     days by users I follow (~300 read in total, 20+ per follow), most-reposted
+//     first. Capped at 150. Recency counts from the latest repost.
 //     - cand_trending_track         — top week-trending tracks
 //     (track_trending_scores). Mirrors GET /tracks/trending. Capped at 100.
 //     - cand_underground_track      — week-trending tracks whose owner has
@@ -44,6 +57,12 @@ type GetUsersFeedForYouParams struct {
 //     Capped at 30.
 //     - cand_underground_playlist   — week-trending playlists/albums whose
 //     owner has < 1500 follower & following count. Capped at 15.
+//     - cand_genre_sample_track     — top 3 trending tracks from each
+//     app genre (10 from genres passed as ?genre=), last 30 days and
+//     50+ plays only.
+//     - cand_co_saved_track         — tracks saved by at least two people
+//     who also saved my saved, reposted or recently played tracks,
+//     50+ plays, last 180 days. Capped at 100.
 //
 // Per-source caps are smaller for playlists because they're heavier
 // objects to hydrate downstream and rarer in the index — flooding the
@@ -61,8 +80,10 @@ type GetUsersFeedForYouParams struct {
 //	                   // up to ~2x for owners I already engage with often.
 //	                   // Affinity is built from saves+reposts of both
 //	                   // tracks AND playlists, plus plays of tracks.
-//	source_weight    = {in_network: 1.20, trending: 1.00,
-//	                    underground: 0.95}
+//	source_weight    = {in_network: 1.20, in_network_repost: 1.15,
+//	                    co_saved: 1.10,
+//	                    trending: 1.00, underground: 0.95,
+//	                    genre_sample: 0.90}
 //	content_type_weight = {track: 1.00, playlist/album: 0.60}
 //	                   // collections stay in the feed but rank below
 //	                   // comparably-scored tracks, targeting roughly one
@@ -77,10 +98,13 @@ type GetUsersFeedForYouParams struct {
 //	                   // in the track's genre: a genre at >= 30% of my
 //	                   // listening gets the full 1.30x, genres I never
 //	                   // play get 0.85x. Neutral 1.00 for playlists,
-//	                   // genre-less tracks, and cold-start users with
-//	                   // no play history.
+//	                   // genre-less tracks, and users with fewer than
+//	                   // 10 plays.
 //
 //	final_score = (0.55 * recency_score + 0.45 * engagement_score)
+//	              // 0.25 / 0.75 for users with fewer than 10 plays:
+//	              // a new user should see proven tracks before brand
+//	              // new ones
 //	              * social_boost * source_weight * content_type_weight
 //	              * repeat_penalty * genre_affinity
 //
@@ -103,13 +127,19 @@ type GetUsersFeedForYouParams struct {
 // candidate within a 5-position lookahead. "Consecutive same-artist
 // penalty" without paying for a second ranker.
 //
+// COLD START — users with fewer than 10 plays get two extra steps in Go:
+// tracks in the genres passed as ?genre= (picked at signup) get 1.30x,
+// and the diversity pass also avoids repeating a genre family (all
+// electronic subgenres count as one) from the previous two items,
+// searching the whole pool. The first page then samples across genres so
+// later engagement has something to learn from.
+//
 // PERFORMANCE NOTES: follow_set, the affinity sub-selects, and the
 // affinity join itself are all bounded — old engagement is weak signal
 // of current taste and unbounded scans are what previously took the
 // endpoint over the Cloudflare upstream limit for power users
-// (see PRs #805 and #806). The trending sources rely on partial indexes
-// on track_trending_scores / playlist_trending_scores for the
-// pnagD/week/null-genre slice.
+// (see PRs #805 and #806). The track trending sources use the
+// (type, version, time_range, score) index on track_trending_scores.
 //
 // PAGINATION is offset/limit applied on the diversity-ordered list, so
 // pages are stable as long as the underlying scores haven't shifted.
@@ -134,6 +164,13 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 	if err := app.ParseAndValidateQueryParams(c, &params); err != nil {
 		return err
 	}
+	// Signup stores electronic subgenres as "Electronic - Techno"; tracks
+	// store "Techno".
+	genres := make([]string, 0, len(params.Genres))
+	for _, g := range params.Genres {
+		genres = append(genres, strings.TrimPrefix(g, "Electronic - "))
+	}
+	params.Genres = genres
 
 	userId := app.getUserId(c)
 	myId := app.getMyId(c)
@@ -141,7 +178,7 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 
 	// Pull a candidate pool larger than the page size so the diversity
 	// cap and the consecutive-same-artist pass have headroom to reorder.
-	const candidatePoolSize = 200
+	const candidatePoolSize = 300
 
 	sql := `
 	WITH
@@ -312,7 +349,43 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 		ORDER BY t.created_at DESC
 		LIMIT 200
 	),
+	-- Source 1c: tracks reposted in the last 14 days by people I follow.
+	-- Every account auto-follows Audius, which reposts a steady stream of
+	-- picks, so this gives new users a curated seed. Tracks reposted by
+	-- several follows rank first. Reads at most ~300 reposts in total
+	-- (at least 20 per follow) from the (user_id, created_at) index, so
+	-- someone following only Audius gets its whole 14 days.
+	cand_in_network_repost_track AS (
+		SELECT rr.track_id AS entity_id,
+		       'track'::text AS entity_type,
+		       'in_network_repost'::text AS source,
+		       rr.reposted_at
+		FROM (
+			SELECT r.repost_item_id AS track_id,
+			       MAX(r.created_at) AS reposted_at,
+			       COUNT(*) AS n
+			FROM follow_set f
+			CROSS JOIN LATERAL (
+				SELECT repost_item_id, created_at
+				FROM reposts
+				WHERE user_id = f.user_id
+				  AND repost_type = 'track'
+				  AND is_delete = false
+				  AND is_current = true
+				  AND created_at >= NOW() - INTERVAL '14 days'
+				ORDER BY created_at DESC
+				LIMIT (SELECT GREATEST(20, 300 / GREATEST(COUNT(*), 1)) FROM follow_set)
+			) r
+			GROUP BY r.repost_item_id
+		) rr
+		ORDER BY rr.n DESC, rr.reposted_at DESC, rr.track_id DESC
+		LIMIT 150
+	),
 	-- Source 2a: weekly trending tracks.
+	--
+	-- No genre predicate: rows with a genre are the live trending list, and
+	-- rows with a null/empty genre are years-old leftovers. Matches
+	-- GET /tracks/trending.
 	cand_trending_track AS (
 		SELECT tts.track_id AS entity_id,
 		       'track'::text AS entity_type,
@@ -328,7 +401,6 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 		WHERE tts.type = 'TRACKS'
 		  AND tts.version = 'pnagD'
 		  AND tts.time_range = 'week'
-		  AND (tts.genre IS NULL OR tts.genre = '')
 		ORDER BY tts.score DESC, tts.track_id DESC
 		LIMIT 100
 	),
@@ -349,11 +421,119 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 		WHERE tts.type = 'TRACKS'
 		  AND tts.version = 'pnagD'
 		  AND tts.time_range = 'week'
-		  AND (tts.genre IS NULL OR tts.genre = '')
 		  AND au.follower_count < 1500
 		  AND au.following_count < 1500
 		ORDER BY tts.score DESC, tts.track_id DESC
 		LIMIT 50
+	),
+	-- Source 4a: a few top trending tracks from every genre, plus more
+	-- from the genres picked at signup. Without this, a new user's feed
+	-- is whatever genre dominates trending that week. Only the genres the
+	-- apps offer are sampled (free-text genres are mostly one-off
+	-- uploads), and only tracks with some plays, since this is a new
+	-- user's first impression.
+	-- Take the top of trending by index first, then look up each track.
+	-- Joining aggregate_plays before the LIMIT makes the planner scan
+	-- both tables (~600ms in production).
+	trending_top AS MATERIALIZED (
+		SELECT tts.track_id, tts.score
+		FROM track_trending_scores tts
+		WHERE tts.type = 'TRACKS'
+		  AND tts.version = 'pnagD'
+		  AND tts.time_range = 'week'
+		ORDER BY tts.score DESC, tts.track_id DESC
+		LIMIT 1000
+	),
+	trending_recent AS (
+		SELECT tt.track_id, tt.score, t.genre
+		FROM trending_top tt
+		JOIN tracks t ON t.track_id = tt.track_id
+		            AND t.is_current = true
+		            AND t.is_delete = false
+		            AND t.is_unlisted = false
+		            AND (t.is_scheduled_release IS NOT TRUE OR t.release_date <= NOW())
+		            AND t.is_available = true
+		            AND t.created_at >= NOW() - INTERVAL '30 days'
+		            AND t.genre IS NOT NULL
+		            AND t.genre <> ''
+		JOIN aggregate_plays ap ON ap.play_item_id = tt.track_id
+		                       AND ap.count >= 50
+	),
+	cand_genre_sample_track AS (
+		SELECT track_id AS entity_id,
+		       'track'::text AS entity_type,
+		       'genre_sample'::text AS source
+		FROM (
+			SELECT track_id, genre,
+			       ROW_NUMBER() OVER (PARTITION BY lower(genre) ORDER BY score DESC, track_id DESC) AS rn
+			FROM trending_recent
+			WHERE genre = ANY(@sampleGenres::text[])
+			   OR genre = ANY(@genres::text[])
+		) s
+		WHERE rn <= CASE WHEN genre = ANY(@genres::text[]) THEN 10 ELSE 3 END
+	),
+	-- Source 5a: tracks saved by people who saved, reposted or recently
+	-- played the same tracks I did. This is the only source that grows
+	-- with my engagement rather than with my follows.
+	--
+	-- Bounded at every step: 35 seed tracks, 25 co-savers per seed
+	-- (ordered by user_id, which is effectively random, to sample rather
+	-- than take the oldest), 25 recent saves per co-saver.
+	seed_tracks AS (
+		(SELECT save_item_id AS track_id FROM saves
+		 WHERE user_id = @userId AND save_type = 'track' AND is_delete = false
+		 ORDER BY created_at DESC LIMIT 15)
+		UNION
+		(SELECT repost_item_id FROM reposts
+		 WHERE user_id = @userId AND repost_type = 'track' AND is_delete = false
+		 ORDER BY created_at DESC LIMIT 10)
+		UNION
+		(SELECT track_id FROM my_recent_plays ORDER BY last_played_at DESC LIMIT 10)
+	),
+	co_savers AS (
+		SELECT DISTINCT cs.user_id
+		FROM seed_tracks st
+		CROSS JOIN LATERAL (
+			SELECT s.user_id FROM saves s
+			WHERE s.save_item_id = st.track_id
+			  AND s.save_type = 'track'
+			  AND s.is_delete = false
+			  AND s.is_current = true
+			  AND s.user_id <> @userId
+			ORDER BY s.user_id DESC
+			LIMIT 25
+		) cs
+	),
+	cand_co_saved_track AS (
+		SELECT cs.track_id AS entity_id,
+		       'track'::text AS entity_type,
+		       'co_saved'::text AS source
+		FROM (
+			SELECT s.save_item_id AS track_id, COUNT(*) AS n
+			FROM co_savers c
+			CROSS JOIN LATERAL (
+				SELECT save_item_id FROM saves
+				WHERE user_id = c.user_id AND save_type = 'track' AND is_delete = false
+				ORDER BY created_at DESC
+				LIMIT 25
+			) s
+			WHERE s.save_item_id NOT IN (SELECT track_id FROM seed_tracks)
+			GROUP BY s.save_item_id
+			HAVING COUNT(*) >= 2
+		) cs
+		JOIN tracks t ON t.track_id = cs.track_id
+		            AND t.is_current = true
+		            AND t.created_at >= NOW() - INTERVAL '180 days'
+		-- Save farms co-save each other's fresh uploads; a play floor
+		-- keeps those out.
+		JOIN aggregate_plays ap ON ap.play_item_id = cs.track_id
+		                       AND ap.count >= 50
+		ORDER BY cs.n DESC, cs.track_id DESC
+		LIMIT 100
+	),
+	my_play_count AS (
+		SELECT COUNT(*) AS n
+		FROM (SELECT 1 FROM plays WHERE user_id = @userId LIMIT @coldStartPlays) p
 	),
 	-- Source 1b: in-network recent playlist/album creations.
 	cand_in_network_playlist AS (
@@ -420,9 +600,15 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 		FROM (
 			SELECT entity_type, entity_id, source, 1 AS prio FROM cand_in_network_track
 			UNION ALL
-			SELECT entity_type, entity_id, source, 2 AS prio FROM cand_trending_track
+			SELECT entity_type, entity_id, source, 2 AS prio FROM cand_in_network_repost_track
 			UNION ALL
-			SELECT entity_type, entity_id, source, 3 AS prio FROM cand_underground_track
+			SELECT entity_type, entity_id, source, 3 AS prio FROM cand_co_saved_track
+			UNION ALL
+			SELECT entity_type, entity_id, source, 4 AS prio FROM cand_trending_track
+			UNION ALL
+			SELECT entity_type, entity_id, source, 5 AS prio FROM cand_underground_track
+			UNION ALL
+			SELECT entity_type, entity_id, source, 6 AS prio FROM cand_genre_sample_track
 			UNION ALL
 			SELECT entity_type, entity_id, source, 1 AS prio FROM cand_in_network_playlist
 			UNION ALL
@@ -438,6 +624,9 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 			c.entity_id                  AS entity_id,
 			t.owner_id                   AS owner_id,
 			t.created_at                 AS created_at,
+			-- A repost makes an older track fresh again for this feed.
+			GREATEST(t.created_at, COALESCE(nr.reposted_at, t.created_at))
+			                             AS recency_at,
 			c.source                     AS source,
 			COALESCE(at.save_count, 0)   AS save_count,
 			COALESCE(at.repost_count, 0) AS repost_count,
@@ -454,6 +643,8 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 		LEFT JOIN my_artist_affinity maa ON maa.artist_id = t.owner_id
 		LEFT JOIN my_recent_plays mrp ON mrp.track_id = c.entity_id
 		LEFT JOIN my_genre_affinity mga ON mga.genre = t.genre
+		LEFT JOIN cand_in_network_repost_track nr
+		       ON nr.entity_id = c.entity_id AND c.source = 'in_network_repost'
 		WHERE c.entity_type = 'track'
 		  AND t.is_current   = true
 		  AND t.is_delete    = false
@@ -482,6 +673,7 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 			c.entity_id                  AS entity_id,
 			p.playlist_owner_id          AS owner_id,
 			p.created_at                 AS created_at,
+			p.created_at                 AS recency_at,
 			c.source                     AS source,
 			COALESCE(ap.save_count, 0)   AS save_count,
 			COALESCE(ap.repost_count, 0) AS repost_count,
@@ -510,12 +702,12 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 		  AND p.playlist_owner_id <> @userId
 	),
 	filtered AS (
-		SELECT entity_type, entity_id, owner_id, created_at, source,
+		SELECT entity_type, entity_id, owner_id, created_at, recency_at, source,
 		       save_count, repost_count, play_count, affinity, last_played_at,
 		       genre, genre_share
 		FROM filtered_tracks
 		UNION ALL
-		SELECT entity_type, entity_id, owner_id, created_at, source,
+		SELECT entity_type, entity_id, owner_id, created_at, recency_at, source,
 		       save_count, repost_count, play_count, affinity, last_played_at,
 		       genre, genre_share
 		FROM filtered_playlists
@@ -526,8 +718,9 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 			f.entity_id,
 			f.owner_id,
 			f.created_at,
+			f.genre,
 			EXP(GREATEST(
-				-LN(2.0::double precision) * GREATEST(EXTRACT(EPOCH FROM (NOW() - f.created_at))::double precision / 3600.0, 0.0) / 48.0,
+				-LN(2.0::double precision) * GREATEST(EXTRACT(EPOCH FROM (NOW() - f.recency_at))::double precision / 3600.0, 0.0) / 48.0,
 				-700.0
 			))
 				AS recency_score,
@@ -535,9 +728,12 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 				AS engagement_score,
 			1.0 + LEAST(f.affinity / 4.0, 1.0) AS social_boost,
 			CASE f.source
-				WHEN 'in_network'  THEN 1.20
-				WHEN 'trending'    THEN 1.00
-				WHEN 'underground' THEN 0.95
+				WHEN 'in_network'        THEN 1.20
+				WHEN 'in_network_repost' THEN 1.15
+				WHEN 'co_saved'          THEN 1.10
+				WHEN 'trending'          THEN 1.00
+				WHEN 'underground'       THEN 0.95
+				WHEN 'genre_sample'      THEN 0.90
 				ELSE 1.00
 			END AS source_weight,
 			CASE f.entity_type
@@ -555,7 +751,7 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 				-- neutral rather than penalized.
 				WHEN f.entity_type <> 'track'           THEN 1.00
 				WHEN f.genre IS NULL OR f.genre = ''    THEN 1.00
-				WHEN NOT EXISTS (SELECT 1 FROM my_genre_affinity) THEN 1.00
+				WHEN (SELECT n FROM my_play_count) < @coldStartPlays THEN 1.00
 				WHEN f.genre_share IS NULL              THEN 0.85
 				ELSE 0.85 + 0.45 * LEAST(f.genre_share / 0.30, 1.0)
 			END AS genre_affinity
@@ -567,18 +763,24 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 			entity_id,
 			owner_id,
 			created_at,
-			(0.55 * recency_score + 0.45 * engagement_score)
+			genre,
+			CASE WHEN (SELECT n FROM my_play_count) < @coldStartPlays
+				THEN 0.25 * recency_score + 0.75 * engagement_score
+				ELSE 0.55 * recency_score + 0.45 * engagement_score
+			END
 				* social_boost * source_weight * content_type_weight
 				* repeat_penalty * genre_affinity AS score
 		FROM scored
 	),
 	capped AS (
-		SELECT entity_type, entity_id, owner_id, created_at, score,
+		SELECT entity_type, entity_id, owner_id, created_at, genre, score,
 		       ROW_NUMBER() OVER (PARTITION BY owner_id ORDER BY score DESC, entity_id DESC)
 		         AS rn_artist
 		FROM final_scored
 	)
-	SELECT entity_type, entity_id, owner_id, created_at
+	SELECT entity_type, entity_id, owner_id, created_at,
+	       COALESCE(genre, '') AS genre, score::double precision AS score,
+	       (SELECT n FROM my_play_count)::int AS play_count
 	FROM capped
 	WHERE rn_artist <= @maxPerArtist
 	ORDER BY score DESC, entity_id DESC
@@ -591,6 +793,9 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 		"poolSize":         candidatePoolSize,
 		"maxPerArtist":     params.MaxPerArtist,
 		"authed_wallet":    authedWallet,
+		"genres":           params.Genres,
+		"sampleGenres":     sampledGenres,
+		"coldStartPlays":   coldStartPlayThreshold,
 	})
 	if err != nil {
 		return err
@@ -601,40 +806,107 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 		EntityID   int32
 		OwnerID    int32
 		CreatedAt  time.Time
+		Genre      string
+		Score      float64
+		PlayCount  int32
 	}
 	pool, err := pgx.CollectRows(rows, pgx.RowToStructByPos[ranked])
 	if err != nil {
 		return err
 	}
 
+	coldStart := len(pool) > 0 && pool[0].PlayCount < coldStartPlayThreshold
+
+	// New users: boost the genres they picked at signup, since there is
+	// no listening history to read taste from yet.
+	if coldStart && len(params.Genres) > 0 {
+		wanted := map[string]bool{}
+		for _, g := range params.Genres {
+			wanted[genreFamily(g)] = true
+		}
+		for i := range pool {
+			if pool[i].Genre != "" && wanted[genreFamily(pool[i].Genre)] {
+				pool[i].Score *= 1.30
+			}
+		}
+		sort.SliceStable(pool, func(i, j int) bool {
+			if pool[i].Score != pool[j].Score {
+				return pool[i].Score > pool[j].Score
+			}
+			return pool[i].EntityID > pool[j].EntityID
+		})
+	}
+
 	// Greedy diversity pass: keep the global rank order, but if the next
 	// item shares an owner with the one just emitted, prefer the next
-	// different-owner candidate within a small lookahead. Soft penalty
-	// on consecutive-same-artist runs without computing a second ranker.
-	const lookahead = 5
+	// different-owner candidate within a small lookahead. For new users,
+	// also avoid repeating a genre family from the last two items so the
+	// first page samples widely instead of being one genre deep.
+	lookahead := 5
+	recentGenres := 0
+	if coldStart {
+		// The top of trending is often one genre deep, so search the
+		// whole pool for the next different genre.
+		lookahead = len(pool)
+		recentGenres = 2
+	}
 	ordered := make([]ranked, 0, len(pool))
 	used := make([]bool, len(pool))
 	var lastOwner int32 = -1
+	var lastFamilies []string
+	repeatsGenre := func(r ranked) bool {
+		if r.Genre == "" {
+			return false
+		}
+		f := genreFamily(r.Genre)
+		for _, lf := range lastFamilies {
+			if lf == f {
+				return true
+			}
+		}
+		return false
+	}
 	for n := 0; n < len(pool); n++ {
-		pickIdx := -1
+		best, ownerOnly := -1, -1
+		first := -1
 		for i := 0; i < len(pool) && i < n+lookahead+1; i++ {
 			if used[i] {
 				continue
 			}
-			if pickIdx == -1 {
-				pickIdx = i
+			if first == -1 {
+				first = i
 			}
-			if pool[i].OwnerID != lastOwner {
-				pickIdx = i
+			if pool[i].OwnerID == lastOwner {
+				continue
+			}
+			if ownerOnly == -1 {
+				ownerOnly = i
+			}
+			if !repeatsGenre(pool[i]) {
+				best = i
 				break
 			}
+		}
+		pickIdx := best
+		if pickIdx == -1 {
+			pickIdx = ownerOnly
+		}
+		if pickIdx == -1 {
+			pickIdx = first
 		}
 		if pickIdx == -1 {
 			break
 		}
 		used[pickIdx] = true
-		ordered = append(ordered, pool[pickIdx])
-		lastOwner = pool[pickIdx].OwnerID
+		picked := pool[pickIdx]
+		ordered = append(ordered, picked)
+		lastOwner = picked.OwnerID
+		if recentGenres > 0 && picked.Genre != "" {
+			lastFamilies = append(lastFamilies, genreFamily(picked.Genre))
+			if len(lastFamilies) > recentGenres {
+				lastFamilies = lastFamilies[1:]
+			}
+		}
 	}
 
 	start := params.Offset
@@ -697,4 +969,39 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{
 		"data": items,
 	})
+}
+
+// sampledGenres are the music genres the apps offer at upload (minus
+// Podcasts, Audiobooks, Spoken Word, Comedy and Kids). The genre sampler
+// only draws from these.
+var sampledGenres = []string{
+	"Electronic", "Rock", "Metal", "Alternative", "Hip-Hop/Rap",
+	"Experimental", "Punk", "Folk", "Pop", "Ambient", "Soundtrack", "World",
+	"Jazz", "Acoustic", "Funk", "R&B/Soul", "Devotional", "Classical",
+	"Reggae", "Country", "Blues", "Latin", "Lo-Fi", "Hyperpop", "Dancehall",
+	"Techno", "Trap", "House", "Tech House", "Deep House", "Disco", "Electro",
+	"Jungle", "Progressive House", "Hardstyle", "Glitch Hop", "Trance",
+	"Future Bass", "Future House", "Tropical House", "Downtempo",
+	"Drum & Bass", "Dubstep", "Jersey Club", "Vaporwave", "Moombahton",
+}
+
+// electronicSubgenres are the genres the apps list under "Electronic - ".
+// They count as one family when spreading a new user's feed across genres.
+var electronicSubgenres = map[string]bool{
+	"techno": true, "trap": true, "house": true, "tech house": true,
+	"deep house": true, "disco": true, "electro": true, "jungle": true,
+	"progressive house": true, "hardstyle": true, "glitch hop": true,
+	"trance": true, "future bass": true, "future house": true,
+	"tropical house": true, "downtempo": true, "drum & bass": true,
+	"dubstep": true, "jersey club": true, "vaporwave": true,
+	"moombahton": true,
+}
+
+func genreFamily(genre string) string {
+	g := strings.ToLower(strings.TrimSpace(genre))
+	g = strings.TrimPrefix(g, "electronic - ")
+	if electronicSubgenres[g] {
+		return "electronic"
+	}
+	return g
 }

@@ -6,9 +6,11 @@ import (
 	"sync"
 	"time"
 
+	"api.audius.co/botfilter"
 	"api.audius.co/config"
 	"api.audius.co/database"
 	"api.audius.co/logging"
+	"github.com/jackc/pgx/v5"
 	"go.uber.org/zap"
 )
 
@@ -170,7 +172,7 @@ func (j *TrendingJob) computeTrendingTracks(ctx context.Context, trendingType, v
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	// Mirror apps' update_track_score_query shape: clear this (type, version)'s
 	// rolling rows and repopulate with plain bulk INSERTs, all inside the one
@@ -265,7 +267,97 @@ func (j *TrendingJob) computeTrendingTracks(ctx context.Context, trendingType, v
 		}
 	}
 
+	if err := j.dropBottedTracks(ctx, tx, trendingType, version); err != nil {
+		return fmt.Errorf("drop botted tracks: %w", err)
+	}
+
 	return tx.Commit(ctx)
+}
+
+// dropBottedTracks removes week and month scores for tracks the botfilter
+// rule flags: a flagged owner, or saves and reposts in the last month mostly
+// from new or flagged accounts. Every trending reader (the trending and
+// underground endpoints, trending rewards, genre notifications, For You,
+// Weekly Rotation) reads these rows, so they all skip the track.
+//
+// Engagement is only checked for tracks with at least botfilter.MinEngagers
+// saves and reposts in the month window (trending_params' month counts),
+// since the rule never flags tracks below that; this keeps the hourly pass
+// to a few thousand index lookups instead of every scored track.
+func (j *TrendingJob) dropBottedTracks(ctx context.Context, tx pgx.Tx, trendingType, version string) error {
+	now := j.now().UTC()
+	args := botfilter.Args(now, now.AddDate(0, 0, -trendingMo))
+	args["trendingType"] = trendingType
+	args["trendingVersion"] = version
+
+	tag, err := tx.Exec(ctx, `
+		WITH scored AS (
+			SELECT DISTINCT tts.track_id, tp.owner_id,
+				tp.repost_month_count + tp.save_month_count AS month_engagement
+			FROM track_trending_scores tts
+			JOIN trending_params tp ON tp.track_id = tts.track_id
+			WHERE tts.type = @trendingType
+			  AND tts.version = @trendingVersion
+			  AND tts.time_range IN ('week', 'month')
+		),
+		engagement_candidates AS (
+			SELECT track_id FROM scored
+			WHERE month_engagement >= @botfilterMinEngagers::int
+		),
+		engagement AS (`+botfilter.EngagementSQL("engagement_candidates")+`),
+		engagers AS (`+botfilter.DistinctEngagersSQL("engagement_candidates")+`),
+		engager_counts AS (
+			SELECT track_id, COUNT(*) AS n FROM engagers
+			GROUP BY track_id
+			HAVING COUNT(*) >= @botfilterMinEngagers::int
+		),
+		judged_engagers AS (
+			SELECT DISTINCT e.track_id, e.user_id, s.owner_id
+			FROM engagers e
+			JOIN engager_counts USING (track_id)
+			JOIN scored s USING (track_id)
+		),
+		shared AS (
+			SELECT a.track_id, b.track_id AS other_track_id, COUNT(*) AS n
+			FROM judged_engagers a
+			JOIN engager_counts ac ON ac.track_id = a.track_id
+			  AND ac.n >= @botfilterCoordinatedMin::int
+			JOIN judged_engagers b ON b.user_id = a.user_id
+			  AND b.owner_id <> a.owner_id
+			GROUP BY a.track_id, b.track_id
+		),
+		coordinated AS (
+			SELECT sh.track_id
+			FROM shared sh
+			JOIN engager_counts ec ON ec.track_id = sh.track_id
+			GROUP BY sh.track_id, ec.n
+			HAVING MAX(sh.n)::float8 / ec.n >= @botfilterCoordinatedShare::float8
+		),
+		botted AS (
+			SELECT s.track_id
+			FROM scored s
+			LEFT JOIN aggregate_user owner_au ON owner_au.user_id = s.owner_id
+			LEFT JOIN engagement eng ON eng.track_id = s.track_id
+			WHERE NOT (`+botfilter.OwnerOKSQL("owner_au")+`)
+			   OR NOT `+botfilter.EngagementOKSQL("eng")+`
+			UNION
+			SELECT track_id FROM coordinated
+		)
+		DELETE FROM track_trending_scores tts
+		USING botted b
+		WHERE tts.track_id = b.track_id
+		  AND tts.type = @trendingType
+		  AND tts.version = @trendingVersion
+		  AND tts.time_range IN ('week', 'month')
+	`, args)
+	if err != nil {
+		return err
+	}
+	j.logger.Info("Dropped botted tracks from trending",
+		zap.String("type", trendingType),
+		zap.String("version", version),
+		zap.Int64("rows", tag.RowsAffected()))
+	return nil
 }
 
 func (j *TrendingJob) computeTrendingTrackAllTimeIfDue(ctx context.Context, trendingType, version string, p trackScoreParams) error {
@@ -295,7 +387,7 @@ func (j *TrendingJob) computeTrendingTrackAllTime(ctx context.Context, trendingT
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	if _, err := tx.Exec(ctx,
 		`DELETE FROM track_trending_scores
@@ -363,7 +455,7 @@ func (j *TrendingJob) computeTrendingPlaylists(ctx context.Context, trendingType
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	// Clear this (type, version)'s rows and repopulate with plain bulk INSERTs in
 	// the single transaction opened above — same DELETE+INSERT strategy as

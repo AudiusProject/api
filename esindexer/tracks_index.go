@@ -1,13 +1,16 @@
 package esindexer
 
 var tracksConfig = collectionConfig{
-	indexName: "tracks",
-	idColumn:  "track_id",
+	indexName:       "tracks",
+	idColumn:        "track_id",
+	updatedAtColumn: "tracks.updated_at",
 	mapping: `
 	{
 		"mappings": {
 			"properties": {
-				"bpm":      { "type": "float" }
+				"bpm": { "type": "float" },
+				"title": ` + searchableText + `,
+				"user": ` + searchableUser + `
 			}
 		}
 	}`,

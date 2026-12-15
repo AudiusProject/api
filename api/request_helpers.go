@@ -49,7 +49,7 @@ func (app *ApiServer) getApiSigner(c *fiber.Ctx) (*Signer, error) {
 	if strings.HasPrefix(authHeader, "Bearer ") {
 		token := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
 		if token == "" {
-			return nil, fmt.Errorf("Bearer token is empty")
+			return nil, fmt.Errorf("Bearer token is empty") //nolint:staticcheck // ST1005: user-facing message
 		}
 
 		if signer := app.getSignerFromApiAccessKey(c.Context(), token); signer != nil {
@@ -77,7 +77,7 @@ func (app *ApiServer) getApiSigner(c *fiber.Ctx) (*Signer, error) {
 
 	// Basic: decode credentials and use password as api_access_key or private key
 	if !strings.HasPrefix(authHeader, "Basic ") {
-		return nil, fmt.Errorf("Authorization must be Bearer or Basic")
+		return nil, fmt.Errorf("Authorization must be Bearer or Basic") //nolint:staticcheck // ST1005: user-facing message, asserted by tests
 	}
 
 	encodedCreds := strings.TrimPrefix(authHeader, "Basic ")
@@ -177,6 +177,13 @@ func (app *ApiServer) getSignerFromApiAccessKey(ctx context.Context, apiAccessKe
 func (app *ApiServer) getSignerFromOAuthToken(c *fiber.Ctx, token string) *Signer {
 	entry, ok := app.lookupOAuthAccessToken(c, token)
 	if !ok {
+		return nil
+	}
+
+	// An OAuth token only authorizes its own user. If the request names a
+	// different user (?user_id=...), don't build a signer: otherwise the write
+	// would be signed by the app on behalf of someone the token never covered.
+	if myId, _ := c.Locals("myId").(int); myId != 0 && int32(myId) != entry.UserID {
 		return nil
 	}
 

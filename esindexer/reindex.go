@@ -2,6 +2,7 @@ package esindexer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -11,7 +12,6 @@ import (
 
 	"api.audius.co/config"
 	"github.com/elastic/go-elasticsearch/v8"
-	"github.com/elastic/go-elasticsearch/v8/esutil"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 )
@@ -37,13 +37,12 @@ func mustDialElasticsearch() *elasticsearch.Client {
 	return esc
 }
 
-func Reindex(pool *pgxpool.Pool, esc *elasticsearch.Client, drop bool, collections ...string) {
+// Reindex rebuilds the named collections without taking search down.
+// The drop argument is accepted for old invocations and no longer does anything:
+// every rebuild goes into a new index and the old one serves until it is done.
+func Reindex(pool *pgxpool.Pool, esc *elasticsearch.Client, _ bool, collections ...string) {
 
-	bulk, err := esutil.NewBulkIndexer(esutil.BulkIndexerConfig{
-		Client:     esc,
-		NumWorkers: 2,
-		Refresh:    "true",
-	})
+	bulk, err := newBulkIndexer(esc)
 	if err != nil {
 		log.Fatalf("Error creating the indexer: %s", err)
 	}
@@ -52,7 +51,6 @@ func Reindex(pool *pgxpool.Pool, esc *elasticsearch.Client, drop bool, collectio
 		pool,
 		esc,
 		bulk,
-		drop,
 	}
 
 	// this is just a "listen" demo for now...
@@ -71,8 +69,9 @@ func Reindex(pool *pgxpool.Pool, esc *elasticsearch.Client, drop bool, collectio
 			os.Exit(0)
 		}()
 
-		esIndexer.listen(ctx)
-
+		if err := esIndexer.listen(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			log.Printf("listen error: %v", err)
+		}
 	}
 
 	reindexAll := len(collections) == 0 || slices.Contains(collections, "all")
@@ -105,17 +104,14 @@ func Reindex(pool *pgxpool.Pool, esc *elasticsearch.Client, drop bool, collectio
 		panic(err)
 	}
 
-	esIndexer.bulk.Close(context.Background())
-
+	if err := esIndexer.bulk.Close(context.Background()); err != nil {
+		log.Printf("bulk indexer close error: %v", err)
+	}
 }
 
 func ReindexForTest(pool *pgxpool.Pool, esc *elasticsearch.Client) {
 
-	bulk, err := esutil.NewBulkIndexer(esutil.BulkIndexerConfig{
-		Client:     esc,
-		NumWorkers: 2,
-		Refresh:    "true",
-	})
+	bulk, err := newBulkIndexer(esc)
 	if err != nil {
 		log.Fatalf("Error creating the indexer: %s", err)
 	}
@@ -124,7 +120,6 @@ func ReindexForTest(pool *pgxpool.Pool, esc *elasticsearch.Client) {
 		pool,
 		esc,
 		bulk,
-		true,
 	}
 
 	err = esIndexer.reindexAll()
@@ -132,7 +127,9 @@ func ReindexForTest(pool *pgxpool.Pool, esc *elasticsearch.Client) {
 		panic(err)
 	}
 
-	esIndexer.bulk.Close(context.Background())
+	if err := esIndexer.bulk.Close(context.Background()); err != nil {
+		panic(err)
+	}
 }
 
 func ReindexLegacy(drop bool, collections ...string) {

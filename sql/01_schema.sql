@@ -1204,13 +1204,16 @@ BEGIN
   END IF;
 
   -- existing chat takes priority over permissions; blast messages only count
-  -- if newer than to_user's last inbox settings change
+  -- if newer than to_user's last inbox settings change. Group chats don't
+  -- count: sharing a group is not consent to 1:1 messages.
   SELECT COUNT(*) > 0 INTO can_message
   FROM chat_member member_a
   JOIN chat_member member_b USING (chat_id)
+  JOIN chat USING (chat_id)
   JOIN chat_message USING (chat_id)
   WHERE member_a.user_id = from_user_id
     AND member_b.user_id = to_user_id
+    AND NOT chat.is_group
     AND (member_b.cleared_history_at IS NULL OR chat_message.created_at > member_b.cleared_history_at)
     AND (
       chat_message.blast_id IS NULL
@@ -6614,6 +6617,7 @@ CREATE TABLE public.tracks (
     parental_warning public.parental_warning_type,
     territory_codes text[],
     access_authorities text[],
+    feedback_requested_at timestamp without time zone,
     CONSTRAINT check_territory_codes CHECK (public.validate_territory_codes(territory_codes))
 );
 
@@ -7055,6 +7059,27 @@ CREATE SEQUENCE public.aggregate_monthly_app_name_metrics_id_seq
 --
 
 ALTER SEQUENCE public.aggregate_monthly_app_name_metrics_id_seq OWNED BY public.aggregate_monthly_app_name_metrics.id;
+
+
+--
+-- Name: aggregate_daily_city_plays; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.aggregate_daily_city_plays (
+    play_item_id integer NOT NULL,
+    day date NOT NULL,
+    country text NOT NULL,
+    region text NOT NULL,
+    city text NOT NULL,
+    count integer NOT NULL
+);
+
+
+--
+-- Name: TABLE aggregate_daily_city_plays; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.aggregate_daily_city_plays IS 'Plays per track per UTC day per listener city, excluding the track owner''s own plays and plays with no city. Filled by jobs.CityPlaysJob.';
 
 
 --
@@ -7874,8 +7899,16 @@ CREATE TABLE public.chat (
     created_at timestamp without time zone NOT NULL,
     last_message_at timestamp without time zone NOT NULL,
     last_message text,
-    last_message_is_plaintext boolean DEFAULT false
+    last_message_is_plaintext boolean DEFAULT false,
+    is_group boolean DEFAULT false NOT NULL
 );
+
+
+--
+-- Name: COLUMN chat.is_group; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.chat.is_group IS 'True for group DMs (created with more than two members). Group chats never grant 1:1 messaging rights and never receive blasts.';
 
 
 --
@@ -11834,6 +11867,14 @@ ALTER TABLE ONLY public.aggregate_monthly_app_name_metrics
 
 
 --
+-- Name: aggregate_daily_city_plays aggregate_daily_city_plays_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.aggregate_daily_city_plays
+    ADD CONSTRAINT aggregate_daily_city_plays_pkey PRIMARY KEY (play_item_id, day, country, region, city);
+
+
+--
 -- Name: aggregate_monthly_plays aggregate_monthly_plays_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -15332,6 +15373,12 @@ CREATE INDEX tracks_ai_attribution_user_id ON public.tracks USING btree (ai_attr
 
 CREATE INDEX tracks_blocknumber_idx ON public.tracks USING btree (blocknumber);
 
+
+--
+-- Name: tracks_feedback_requested_at_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX tracks_feedback_requested_at_idx ON public.tracks USING btree (feedback_requested_at DESC, track_id DESC) WHERE ((feedback_requested_at IS NOT NULL) AND (is_current = true) AND (is_delete = false));
 
 --
 -- Name: tracks_isrc_normalized_idx; Type: INDEX; Schema: public; Owner: -

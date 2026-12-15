@@ -107,12 +107,6 @@ type DDEXCopyright struct {
 	Text string `json:"text" validate:"required,min=1"`
 }
 
-type DDEXRightsController struct {
-	Name               string   `json:"name" validate:"required,min=1"`
-	Roles              []string `json:"roles" validate:"required,min=1,dive,min=1"`
-	RightsShareUnknown *string  `json:"rights_share_unknown,omitempty"`
-}
-
 type CreateTrackRequest struct {
 	TrackId                      *trashid.HashId            `json:"track_id,omitempty" validate:"omitempty,min=1"`
 	Title                        string                     `json:"title" validate:"required,min=1"`
@@ -139,6 +133,7 @@ type CreateTrackRequest struct {
 	StreamConditions             *AccessConditions          `json:"stream_conditions,omitempty" validate:"omitempty"`
 	IsStreamGated                *bool                      `json:"is_stream_gated,omitempty"`
 	AccessAuthorities            *[]string                  `json:"access_authorities,omitempty"`
+	FeedbackRequested            *bool                      `json:"feedback_requested,omitempty"`
 	IsDownloadGated              *bool                      `json:"is_download_gated,omitempty"`
 	AiAttributionUserId          *trashid.HashId            `json:"ai_attribution_user_id,omitempty" validate:"omitempty,min=0"`
 	AllowedApiKeys               *[]string                  `json:"allowed_api_keys,omitempty"`
@@ -182,6 +177,7 @@ type UpdateTrackRequest struct {
 	StreamConditions             *AccessConditions          `json:"stream_conditions,omitempty" validate:"omitempty"`
 	IsStreamGated                *bool                      `json:"is_stream_gated,omitempty"`
 	AccessAuthorities            *[]string                  `json:"access_authorities,omitempty"`
+	FeedbackRequested            *bool                      `json:"feedback_requested,omitempty"`
 	IsDownloadGated              *bool                      `json:"is_download_gated,omitempty"`
 	AiAttributionUserId          *trashid.HashId            `json:"ai_attribution_user_id,omitempty" validate:"omitempty,min=0"`
 	AllowedApiKeys               *[]string                  `json:"allowed_api_keys,omitempty"`

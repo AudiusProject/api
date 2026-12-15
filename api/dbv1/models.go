@@ -2650,11 +2650,12 @@ type TrackRow struct {
 	// Artist of the original song if this track is a cover
 	CoverOriginalArtist pgtype.Text `json:"cover_original_artist"`
 	// Indicates whether the track is owned by the user for publishing payouts
-	IsOwnedByUser     bool                    `json:"is_owned_by_user"`
-	NoAiUse           pgtype.Bool             `json:"no_ai_use"`
-	ParentalWarning   NullParentalWarningType `json:"parental_warning"`
-	TerritoryCodes    []string                `json:"territory_codes"`
-	AccessAuthorities []string                `json:"access_authorities"`
+	IsOwnedByUser       bool                    `json:"is_owned_by_user"`
+	NoAiUse             pgtype.Bool             `json:"no_ai_use"`
+	ParentalWarning     NullParentalWarningType `json:"parental_warning"`
+	TerritoryCodes      []string                `json:"territory_codes"`
+	AccessAuthorities   []string                `json:"access_authorities"`
+	FeedbackRequestedAt *time.Time              `json:"feedback_requested_at"`
 }
 
 type TrackTrendingScore struct {
@@ -2977,4 +2978,12 @@ type VUserBalance struct {
 type VolumeLeaderExclusion struct {
 	Address     string      `json:"address"`
 	Description pgtype.Text `json:"description"`
+}
+
+// Ranked Weekly Rotation track ids per listener per period (period_start = Wednesday 00:00 UTC), written on first request of the period.
+type WeeklyRotationMix struct {
+	UserID      int32       `json:"user_id"`
+	PeriodStart pgtype.Date `json:"period_start"`
+	TrackIds    []int32     `json:"track_ids"`
+	CreatedAt   time.Time   `json:"created_at"`
 }

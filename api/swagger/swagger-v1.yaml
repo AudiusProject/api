@@ -3241,6 +3241,52 @@ paths:
         "500":
           description: Server error
           content: {}
+  /tracks/feedback:
+    get:
+      tags:
+        - tracks
+      description: Gets tracks whose artists are asking for feedback, newest request first
+      operationId: Get Feedback Tracks
+      security:
+        - {}
+        - OAuth2:
+            - read
+      parameters:
+        - name: offset
+          in: query
+          description:
+            The number of items to skip. Useful for pagination (page number
+            * limit)
+          schema:
+            type: integer
+        - name: limit
+          in: query
+          description: The number of items to fetch
+          schema:
+            type: integer
+        - name: user_id
+          in: query
+          description: The user ID of the user making the request
+          schema:
+            type: string
+        - name: genre
+          in: query
+          description: Filter to a specified genre
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/tracks_response"
+        "400":
+          description: Bad request
+          content: {}
+        "500":
+          description: Server error
+          content: {}
   /tracks/trending:
     get:
       tags:
@@ -4357,6 +4403,36 @@ paths:
                 $ref: "#/components/schemas/track_inspect"
         "400":
           description: Bad request
+          content: {}
+        "500":
+          description: Server error
+          content: {}
+  /tracks/{track_id}/waveform:
+    get:
+      tags:
+        - tracks
+      summary: Gets the waveform peaks for a track
+      description: Amplitude envelope precomputed by content nodes. 404 when no node has computed one for this track.
+      operationId: Get Track Waveform
+      parameters:
+        - name: track_id
+          in: path
+          description: A Track ID
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/track_waveform_response"
+        "400":
+          description: Bad request
+          content: {}
+        "404":
+          description: No waveform for this track
           content: {}
         "500":
           description: Server error
@@ -6962,6 +7038,72 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/sales_aggregate_response"
+  /users/{id}/listener_cities:
+    get:
+      tags:
+        - users
+      description:
+        Gets the cities whose listeners played the user's tracks the most.
+        Plays by the user and plays with no known city are not counted.
+        Locations come from the listener's IP address and can be wrong for
+        VPN and mobile carrier traffic. Only the user or one of their
+        managers can call this.
+      operationId: Get Listener Cities
+      security:
+        - {}
+        - OAuth2:
+            - read
+      parameters:
+        - name: id
+          in: path
+          description: A User ID
+          required: true
+          schema:
+            type: string
+        - name: time
+          in: query
+          description:
+            Time range. week is the last 7 UTC days including today, month
+            the last 30. all covers every play since location rollups began
+            (plays older than about 400 days were already pruned).
+          schema:
+            type: string
+            default: month
+            enum:
+              - week
+              - month
+              - all
+        - name: limit
+          in: query
+          description: The number of cities to return (max 50)
+          schema:
+            type: integer
+            default: 10
+        - name: user_id
+          in: query
+          description: The user ID of the user making the request
+          schema:
+            type: string
+        - name: Encoded-Data-Message
+          in: header
+          description: The data that was signed by the user for signature recovery
+          schema:
+            type: string
+        - name: Encoded-Data-Signature
+          in: header
+          description: The signature of data, used for signature recovery
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/listener_cities_response"
+        "403":
+          description: Not the user or one of their managers
+          content: {}
   /users/{id}/sales/download:
     get:
       tags:
@@ -8500,6 +8642,9 @@ paths:
                 - comment_reaction
                 - listen_streak_reminder
                 - weekly_rotation
+                - weekly_rotation_featured
+                - weekly_artist_recap
+                - trending_genre
                 - fan_remix_contest_started
                 - fan_remix_contest_ended
                 - fan_remix_contest_ending_soon
@@ -9698,7 +9843,8 @@ paths:
         playlists/albums (`{type, timestamp, item}` envelope), mirroring
         the chronological /v1/users/{id}/feed shape so clients can render
         both in a single ranked list. Twitter-style multi-source pipeline
-        — candidate retrieval (in-network, trending, underground) →
+        — candidate retrieval (in-network, co-saved, trending,
+        underground, per-genre trending sample) →
         linear ranking (recency decay × engagement × social affinity,
         weighted by source) → diversity (shared per-artist cap across
         tracks + collections + consecutive-same-artist lookahead).
@@ -9743,6 +9889,18 @@ paths:
             default: 3
             minimum: 1
             maximum: 10
+        - name: genre
+          in: query
+          description:
+            Genres the user picked at signup. Only used while the user has
+            fewer than 10 plays, to boost those genres on a new user's feed.
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 10
+            items:
+              type: string
         - name: user_id
           in: query
           description: The user ID of the user making the request
@@ -11373,6 +11531,10 @@ components:
           items:
             type: string
           description: Wallet addresses that can sign to authorize stream access (programmable distribution). When empty or omitted, the track is public and validator/creator nodes can serve it.
+        feedback_requested:
+          type: boolean
+          nullable: true
+          description: Whether the artist is asking listeners for feedback on the track
         allowed_api_keys:
           type: array
           nullable: true
@@ -11611,6 +11773,10 @@ components:
           items:
             type: string
           description: Wallet addresses that can sign to authorize stream access (programmable distribution). When empty or omitted, the track is public and validator/creator nodes can serve it.
+        feedback_requested:
+          type: boolean
+          nullable: true
+          description: Whether the artist is asking listeners for feedback on the track
         allowed_api_keys:
           type: array
           nullable: true
@@ -12539,6 +12705,27 @@ components:
       properties:
         data:
           $ref: "#/components/schemas/blob_info"
+    track_waveform_response:
+      type: object
+      properties:
+        data:
+          $ref: "#/components/schemas/track_waveform"
+    track_waveform:
+      required:
+        - duration_ms
+        - buckets
+        - peaks
+      type: object
+      properties:
+        duration_ms:
+          type: integer
+        buckets:
+          type: integer
+        peaks:
+          type: array
+          description: Amplitude per bucket, 0-255, scaled to the track's own peak
+          items:
+            type: integer
     repost:
       required:
         - repost_item_id
@@ -13654,6 +13841,13 @@ components:
           type: integer
           description: The reward amount
           example: 100
+    listener_cities_response:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/listener_city"
     sales_aggregate_response:
       type: object
       properties:
@@ -15351,6 +15545,13 @@ components:
           items:
             type: string
           description: Wallet addresses that can sign to authorize stream access (programmable distribution). When empty or omitted, the track is public and validator/creator nodes can serve it.
+        feedback_requested:
+          type: boolean
+          description: Whether the artist is asking listeners for feedback on the track
+        feedback_requested_at:
+          type: string
+          nullable: true
+          description: When the artist asked for feedback, or null when they are not asking
         stream_conditions:
           type: object
           description: How to unlock stream access to the track
@@ -15613,6 +15814,24 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/challenge_response"
+    listener_city:
+      required:
+        - city
+        - region
+        - country
+        - play_count
+      type: object
+      properties:
+        city:
+          type: string
+        region:
+          type: string
+          description: Region or state name, empty when unknown
+        country:
+          type: string
+          description: Country name, empty when unknown
+        play_count:
+          type: integer
     sales_aggregate:
       required:
         - content_id
@@ -17332,6 +17551,9 @@ components:
         - $ref: "#/components/schemas/comment_reaction_notification"
         - $ref: "#/components/schemas/listen_streak_reminder_notification"
         - $ref: "#/components/schemas/weekly_rotation_notification"
+        - $ref: "#/components/schemas/weekly_rotation_featured_notification"
+        - $ref: "#/components/schemas/weekly_artist_recap_notification"
+        - $ref: "#/components/schemas/trending_genre_notification"
         - $ref: "#/components/schemas/fan_remix_contest_started_notification"
         - $ref: "#/components/schemas/fan_remix_contest_ended_notification"
         - $ref: "#/components/schemas/fan_remix_contest_ending_soon_notification"
@@ -17382,6 +17604,9 @@ components:
           comment_reaction: "#/components/schemas/comment_reaction_notification"
           listen_streak_reminder: "#/components/schemas/listen_streak_reminder_notification"
           weekly_rotation: "#/components/schemas/weekly_rotation_notification"
+          weekly_rotation_featured: "#/components/schemas/weekly_rotation_featured_notification"
+          weekly_artist_recap: "#/components/schemas/weekly_artist_recap_notification"
+          trending_genre: "#/components/schemas/trending_genre_notification"
           fan_remix_contest_started: "#/components/schemas/fan_remix_contest_started_notification"
           fan_remix_contest_ended: "#/components/schemas/fan_remix_contest_ended_notification"
           fan_remix_contest_ending_soon: "#/components/schemas/fan_remix_contest_ending_soon_notification"
@@ -18035,6 +18260,66 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/weekly_rotation_notification_action"
+    weekly_rotation_featured_notification:
+      required:
+        - actions
+        - group_id
+        - is_seen
+        - type
+      type: object
+      properties:
+        type:
+          type: string
+        group_id:
+          type: string
+        is_seen:
+          type: boolean
+        seen_at:
+          type: integer
+        actions:
+          type: array
+          items:
+            $ref: "#/components/schemas/weekly_rotation_featured_notification_action"
+    trending_genre_notification:
+      required:
+        - actions
+        - group_id
+        - is_seen
+        - type
+      type: object
+      properties:
+        type:
+          type: string
+        group_id:
+          type: string
+        is_seen:
+          type: boolean
+        seen_at:
+          type: integer
+        actions:
+          type: array
+          items:
+            $ref: "#/components/schemas/trending_genre_notification_action"
+    weekly_artist_recap_notification:
+      required:
+        - actions
+        - group_id
+        - is_seen
+        - type
+      type: object
+      properties:
+        type:
+          type: string
+        group_id:
+          type: string
+        is_seen:
+          type: boolean
+        seen_at:
+          type: integer
+        actions:
+          type: array
+          items:
+            $ref: "#/components/schemas/weekly_artist_recap_notification_action"
     comment_thread_notification_action:
       required:
         - data
@@ -19270,6 +19555,54 @@ components:
           type: integer
         data:
           $ref: "#/components/schemas/weekly_rotation_notification_action_data"
+    weekly_rotation_featured_notification_action:
+      required:
+        - data
+        - specifier
+        - timestamp
+        - type
+      type: object
+      properties:
+        specifier:
+          type: string
+        type:
+          type: string
+        timestamp:
+          type: integer
+        data:
+          $ref: "#/components/schemas/weekly_rotation_featured_notification_action_data"
+    trending_genre_notification_action:
+      required:
+        - data
+        - specifier
+        - timestamp
+        - type
+      type: object
+      properties:
+        specifier:
+          type: string
+        type:
+          type: string
+        timestamp:
+          type: integer
+        data:
+          $ref: "#/components/schemas/trending_genre_notification_action_data"
+    weekly_artist_recap_notification_action:
+      required:
+        - data
+        - specifier
+        - timestamp
+        - type
+      type: object
+      properties:
+        specifier:
+          type: string
+        type:
+          type: string
+        timestamp:
+          type: integer
+        data:
+          $ref: "#/components/schemas/weekly_artist_recap_notification_action_data"
     comment_reaction_notification_action_data:
       required:
         - entity_id
@@ -19774,6 +20107,66 @@ components:
         year:
           type: integer
         week:
+          type: integer
+    weekly_rotation_featured_notification_action_data:
+      description: How many listeners' Weekly Rotations included the artist's tracks in the period that just closed (an ISO (year, week) pair). track_id is the most-featured track; when track_count is 1 it is the only one.
+      required:
+        - year
+        - week
+        - track_id
+        - track_count
+        - rotation_count
+      type: object
+      properties:
+        year:
+          type: integer
+        week:
+          type: integer
+        track_id:
+          type: integer
+        track_count:
+          type: integer
+        rotation_count:
+          type: integer
+    trending_genre_notification_action_data:
+      description: A track in the top 10 of its genre's weekly trending chart, snapshotted on Friday (week is that Friday's date, YYYY-MM-DD). Only genres with at least 10 tracks on the chart are included.
+      required:
+        - track_id
+        - genre
+        - rank
+        - week
+      type: object
+      properties:
+        track_id:
+          type: string
+        genre:
+          type: string
+        rank:
+          type: integer
+        week:
+          type: string
+    weekly_artist_recap_notification_action_data:
+      description: An artist's recap of the period that just closed (an ISO (year, week) pair, Wednesday to Wednesday UTC). Plays exclude the artist's own. rotation_save_count is how many of the saves came from listeners whose Weekly Rotation included the track.
+      required:
+        - year
+        - week
+        - play_count
+        - follower_count
+        - save_count
+        - rotation_save_count
+      type: object
+      properties:
+        year:
+          type: integer
+        week:
+          type: integer
+        play_count:
+          type: integer
+        follower_count:
+          type: integer
+        save_count:
+          type: integer
+        rotation_save_count:
           type: integer
     artist_remix_contest_submissions_notification_action_data:
       required:

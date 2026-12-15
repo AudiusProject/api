@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"reflect"
-	"strconv"
 	"time"
 
 	comms "api.audius.co/api/comms"
@@ -81,7 +80,7 @@ func NewApiServer(config config.Config) *ApiServer {
 	if config.WriteDbUrl != "" {
 		writeConnConfig, err := pgxpool.ParseConfig(config.WriteDbUrl)
 		if err != nil {
-			logger.Error("write db connect failed", zap.Error(err))
+			logger.Fatal("write db config parse failed", zap.Error(err))
 		}
 
 		if config.Env != "test" {
@@ -269,8 +268,6 @@ func NewApiServer(config config.Config) *ApiServer {
 	}
 	openAudioPool := NewOpenAudioPool(openAudioURLs, httpClient)
 
-	skipAuthCheck, _ := strconv.ParseBool(os.Getenv("skipAuthCheck"))
-
 	// Initialize metrics collector if writePool is available
 	var metricsCollector *MetricsCollector
 	var rateLimitMiddleware *RateLimitMiddleware
@@ -299,7 +296,6 @@ func NewApiServer(config config.Config) *ApiServer {
 		commsRpcProcessor:       commsRpcProcessor,
 		env:                     config.Env,
 		audiusAppUrl:            config.AudiusAppUrl,
-		skipAuthCheck:           skipAuthCheck,
 		pool:                    pool,
 		writePool:               writePool,
 		queries:                 dbv1.New(pool),
@@ -332,6 +328,13 @@ func NewApiServer(config config.Config) *ApiServer {
 		solanaRpcClient:         solanaRpc,
 		meteoraDbcClient:        meteoraDbcClient,
 	}
+
+	// MCP server at /mcp. Off unless its config is set.
+	mcpSvc, err := newMcpService(app)
+	if err != nil {
+		logger.Fatal("invalid MCP config", zap.Error(err))
+	}
+	app.mcp = mcpSvc
 
 	// Set up a custom decoder for HashIds so they can be parsed in lists
 	// used in query parameters. Without this, the decoder doesn't know what
@@ -406,6 +409,12 @@ func NewApiServer(config config.Config) *ApiServer {
 	}
 
 	app.Get("/", app.home)
+
+	// MCP routes sit ahead of the auth middlewares: /mcp checks its own bearer
+	// tokens, and its tools call the /v1 routes below, which run them.
+	if app.mcp != nil {
+		app.mcp.registerRoutes(app.App)
+	}
 
 	// Debug endpoints
 	app.Get("/debug/es", func(c *fiber.Ctx) error {
@@ -524,6 +533,7 @@ func NewApiServer(config config.Config) *ApiServer {
 		g.Get("/users/:userId/sales/download/json", app.requireAuthForUserId, app.v1UsersSalesDownloadJson)
 		g.Get("/users/:userId/sales/count", app.requireAuthForUserId, app.v1UsersSalesCount)
 		g.Get("/users/:userId/sales/aggregate", app.requireAuthForUserId, app.v1UsersSalesAggregate)
+		g.Get("/users/:userId/listener_cities", app.requireAuthForUserId, app.v1UsersListenerCities)
 		g.Get("/users/:userId/muted", app.v1UsersMuted)
 		g.Get("/users/:userId/subscribers", app.v1UsersSubscribers)
 		g.Get("/users/:userId/remixers", app.v1UsersRemixers)
@@ -557,6 +567,7 @@ func NewApiServer(config config.Config) *ApiServer {
 		g.Get("/tracks/unclaimed_id", app.v1TracksUnclaimedId)
 
 		g.Get("/tracks/latest", app.v1TracksLatest)
+		g.Get("/tracks/feedback", app.v1TracksFeedback)
 		g.Get("/tracks/trending", app.v1TracksTrending)
 		g.Get("/tracks/trending/ids", app.v1TracksTrendingIds)
 		g.Get("/tracks/trending/winners", app.v1TracksTrendingWinners)
@@ -577,6 +588,7 @@ func NewApiServer(config config.Config) *ApiServer {
 		g.Get("/tracks/:trackId/stream", app.v1TrackStream)
 		g.Get("/tracks/:trackId/download", app.v1TrackDownload)
 		g.Get("/tracks/:trackId/inspect", app.v1TrackInspect)
+		g.Get("/tracks/:trackId/waveform", app.v1TrackWaveform)
 		g.Get("/tracks/:trackId/access-info", app.v1TrackAccessInfo)
 		g.Get("/tracks/:trackId/remixes", app.v1TrackRemixes)
 		g.Get("/tracks/:trackId/reposts", app.v1TrackReposts)
@@ -862,6 +874,7 @@ func NewApiServer(config config.Config) *ApiServer {
 
 type ApiServer struct {
 	*fiber.App
+	mcp                     *mcpService
 	config                  *config.Config
 	commsRpcProcessor       *comms.RPCProcessor
 	pool                    *dbv1.DBPools
@@ -898,6 +911,7 @@ type ApiServer struct {
 	meteoraDbcClient        *meteora_dbc.Client
 	validators              *Nodes
 	openAudioPool           *OpenAudioPool
+	waveformHostsOverride   func(cid string) []string // set in tests to point at fake nodes
 }
 
 // requestLogger returns app.logger annotated with the current request_id (set
@@ -930,10 +944,8 @@ func (app *ApiServer) servePlans(c *fiber.Ctx) error {
 func decodeIdList(c *fiber.Ctx) []int32 {
 	var ids []int32
 	for _, b := range c.Request().URI().QueryArgs().PeekMulti("id") {
+		// DecodeHashId accepts both hash ids and plain numeric ids
 		if id, err := trashid.DecodeHashId(string(b)); err == nil {
-			ids = append(ids, int32(id))
-		}
-		if id, err := strconv.Atoi(string(b)); err == nil {
 			ids = append(ids, int32(id))
 		}
 	}
@@ -955,7 +967,7 @@ func (app *ApiServer) Serve() {
 	flushTicker := time.NewTicker(time.Second * 15)
 	go func() {
 		for range flushTicker.C {
-			app.logger.Sync()
+			_ = app.logger.Sync()
 		}
 	}()
 
@@ -972,15 +984,14 @@ func (app *ApiServer) Serve() {
 			app.metricsCollector.Shutdown()
 		}
 
-		// Shutdown HLL aggregator if it exists
-		// Removed hllAggregator
-
-		app.Shutdown()
+		if err := app.Shutdown(); err != nil {
+			app.logger.Error("Failed to shut down server", zap.Error(err))
+		}
 		app.pool.Close()
 		if app.writePool != nil {
 			app.writePool.Close()
 		}
-		app.logger.Sync()
+		_ = app.logger.Sync()
 	}()
 
 	go func() {
