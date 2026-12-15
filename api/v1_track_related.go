@@ -1,7 +1,10 @@
 package api
 
 import (
+	"time"
+
 	"api.audius.co/api/dbv1"
+	"api.audius.co/botfilter"
 	"api.audius.co/trashid"
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5"
@@ -17,6 +20,26 @@ type GetTrackRelatedParams struct {
 // turn into one artist's catalog.
 const relatedTracksMaxPerArtist = 2
 
+// Fans with more saves plus reposts than this aren't sampled. The accounts
+// that put the same trending tracks on every station have 30,000 to 120,000
+// reposts; a heavy real listener has a few thousand.
+const relatedTracksMaxFanEngagements = 10000
+
+// Co-saved tracks in the seed's genre get their score multiplied by this,
+// so a station leans toward the seed's sound without being locked to it.
+const relatedTracksSameGenreBoost = 1.5
+
+// relatedFanOKSQL is true for a seed fan (users u, aggregate_user au) whose
+// saves are worth reading: an established account in good standing, as
+// botfilter defines it, that doesn't save and repost at farm volume.
+const relatedFanOKSQL = `u.is_deactivated = false
+		   AND u.created_at < @establishedBefore::timestamp
+		   AND COALESCE(au.score, 0) >= 0
+		   AND COALESCE(au.track_save_count, 0) + COALESCE(au.repost_count, 0) <= @maxFanEngagements`
+
+// relatedFanWeightSQL is how much one seed fan's co-saves count.
+const relatedFanWeightSQL = `1 / SQRT(GREATEST(COALESCE(au.track_save_count, 0) + COALESCE(au.repost_count, 0), 1)::float)`
+
 // v1TrackRelated returns tracks to play after the given track: the "people
 // who liked this also liked" list that powers autoplay and the track page's
 // recommended row, like SoundCloud's autoplay station.
@@ -26,9 +49,15 @@ const relatedTracksMaxPerArtist = 2
 //  1. co_saved: tracks saved or reposted by people who saved or reposted the
 //     seed. Up to 200 of the seed's savers and reposters are sampled, and
 //     each one's 50 latest saves and reposts are read. A track needs at least
-//     two of them. Score is the number of co-savers over the square root of
-//     the track's own saves and reposts (item-item cosine), so a global hit
-//     that everyone saved doesn't top every station.
+//     two of them. Each fan counts 1/sqrt(their own saves and reposts), so
+//     someone who saves everything says less about taste than someone who
+//     saves a few things; accounts that save and repost at farm volume
+//     (over relatedTracksMaxFanEngagements) or are under 30 days old or have a
+//     negative anti-abuse score aren't sampled at all (see botfilter). The
+//     summed weight is divided by the square root of the track's own saves
+//     and reposts (item-item cosine), so a global hit that everyone saved
+//     doesn't top every station, and tracks in the seed's genre get
+//     relatedTracksSameGenreBoost.
 //  2. same_artist: the seed artist's most played other tracks. Mostly
 //     matters for new uploads that have no savers yet.
 //  3. genre_trending: this week's trending tracks in the seed's genre.
@@ -62,18 +91,28 @@ func (app *ApiServer) v1TrackRelated(c *fiber.Ctx) error {
 		WHERE track_id = @trackId AND is_current = true
 	),
 	seed_fans AS (
-		(SELECT s.user_id FROM saves s
+		(SELECT s.user_id, ` + relatedFanWeightSQL + ` AS w
+		 FROM saves s
+		 JOIN users u ON u.user_id = s.user_id AND u.is_current = true
+		 LEFT JOIN aggregate_user au ON au.user_id = s.user_id
 		 WHERE s.save_item_id = @trackId AND s.save_type = 'track'
 		   AND s.is_delete = false AND s.is_current = true
+		   AND ` + relatedFanOKSQL + `
 		 ORDER BY s.user_id DESC LIMIT 150)
 		UNION
-		(SELECT r.user_id FROM reposts r
+		(SELECT r.user_id, ` + relatedFanWeightSQL + ` AS w
+		 FROM reposts r
+		 JOIN users u ON u.user_id = r.user_id AND u.is_current = true
+		 LEFT JOIN aggregate_user au ON au.user_id = r.user_id
 		 WHERE r.repost_item_id = @trackId AND r.repost_type = 'track'
 		   AND r.is_delete = false AND r.is_current = true
+		   AND ` + relatedFanOKSQL + `
 		 ORDER BY r.user_id DESC LIMIT 50)
 	),
 	co_engaged AS (
-		SELECT e.track_id, COUNT(DISTINCT f.user_id) AS n
+		-- The lateral UNION gives each fan one row per track, so COUNT(*)
+		-- counts distinct fans.
+		SELECT e.track_id, COUNT(*) AS n, SUM(f.w) AS weight
 		FROM seed_fans f
 		CROSS JOIN LATERAL (
 			(SELECT s.save_item_id AS track_id FROM saves s
@@ -86,17 +125,21 @@ func (app *ApiServer) v1TrackRelated(c *fiber.Ctx) error {
 		) e
 		WHERE e.track_id <> @trackId
 		GROUP BY e.track_id
-		HAVING COUNT(DISTINCT f.user_id) >= 2
+		HAVING COUNT(*) >= 2
 	),
 	cand_co_saved AS (
 		SELECT ce.track_id,
 		       1 AS prio,
-		       ce.n / SQRT(GREATEST(COALESCE(at.save_count, 0) + COALESCE(at.repost_count, 0), ce.n)::float) AS score
+		       ce.weight
+		         / SQRT(GREATEST(COALESCE(at.save_count, 0) + COALESCE(at.repost_count, 0), ce.n)::float)
+		         * CASE WHEN ct.genre = seed.genre THEN @sameGenreBoost::float ELSE 1 END AS score
 		FROM co_engaged ce
+		CROSS JOIN seed
 		-- Save farms co-save each other's fresh uploads; a play floor keeps
 		-- those out.
 		JOIN aggregate_plays ap ON ap.play_item_id = ce.track_id AND ap.count >= 50
 		LEFT JOIN aggregate_track at ON at.track_id = ce.track_id
+		LEFT JOIN tracks ct ON ct.track_id = ce.track_id AND ct.is_current = true
 	),
 	cand_same_artist AS (
 		SELECT t.track_id, 2 AS prio, COALESCE(ap.count, 0)::float AS score
@@ -184,13 +227,16 @@ func (app *ApiServer) v1TrackRelated(c *fiber.Ctx) error {
 	`
 
 	rows, err := app.pool.Query(c.Context(), sql, pgx.NamedArgs{
-		"trackId":      trackId,
-		"exclusions":   exclusions,
-		"myId":         myId,
-		"authedWallet": authedWallet,
-		"maxPerArtist": relatedTracksMaxPerArtist,
-		"limit":        params.Limit,
-		"offset":       params.Offset,
+		"trackId":           trackId,
+		"exclusions":        exclusions,
+		"myId":              myId,
+		"authedWallet":      authedWallet,
+		"maxPerArtist":      relatedTracksMaxPerArtist,
+		"maxFanEngagements": relatedTracksMaxFanEngagements,
+		"sameGenreBoost":    relatedTracksSameGenreBoost,
+		"establishedBefore": time.Now().AddDate(0, 0, -botfilter.EstablishedAccountDays),
+		"limit":             params.Limit,
+		"offset":            params.Offset,
 	})
 	if err != nil {
 		return err
