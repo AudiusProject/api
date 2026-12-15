@@ -260,3 +260,126 @@ func TestV1TrackRelated_PrefersSeedGenre(t *testing.T) {
 	require.Contains(t, ids, int32(744))
 	assert.Less(t, slices.Index(ids, int32(743)), slices.Index(ids, int32(744)), "%v", ids)
 }
+
+// 745 and 746 were co-saved by the same fans. 745 has 150 saves and reposts
+// on 200 plays, the shape of a save-and-repost ring, so it's left out. 746
+// has 60 on 80 plays, too few to judge, so it stays.
+func TestV1TrackRelated_SkipsEngagementWithoutListening(t *testing.T) {
+	app := emptyTestApp(t)
+	app.skipAuthCheck = true
+	fixtures := relatedFixtures()
+	fixtures["users"] = append(fixtures["users"], relatedTestUsers(45, 46)...)
+	fixtures["tracks"] = append(fixtures["tracks"],
+		map[string]any{"track_id": 745, "owner_id": 45, "title": "ring", "genre": "Techno"},
+		map[string]any{"track_id": 746, "owner_id": 46, "title": "small", "genre": "Techno"},
+	)
+	for _, u := range []int{13, 14} {
+		for _, id := range []int{745, 746} {
+			fixtures["saves"] = append(fixtures["saves"], map[string]any{"user_id": u, "save_item_id": id, "save_type": "track", "created_at": time.Now().Add(-time.Hour)})
+		}
+	}
+	fixtures["aggregate_track"] = append(fixtures["aggregate_track"],
+		map[string]any{"track_id": 745, "save_count": 150},
+		map[string]any{"track_id": 746, "save_count": 60},
+	)
+	fixtures["aggregate_plays"] = append(fixtures["aggregate_plays"],
+		map[string]any{"play_item_id": 745, "count": 200},
+		map[string]any{"play_item_id": 746, "count": 80},
+	)
+	database.Seed(app.pool.Replicas[0], fixtures)
+
+	ids := relatedTrackIDs(t, app, 701, "")
+	assert.NotContains(t, ids, int32(745))
+	assert.Contains(t, ids, int32(746))
+}
+
+// Fans 13 and 14 co-saved 750 and 751 with the seed. Each case makes those
+// two picks look botted the way trending would judge them.
+func TestV1TrackRelated_SkipsBottedPicks(t *testing.T) {
+	engagers := func(fixtures database.FixtureMap, from, n int, created time.Time, ids ...int) {
+		for u := from; u < from+n; u++ {
+			fixtures["users"] = append(fixtures["users"], map[string]any{"user_id": u, "handle": fmt.Sprintf("u%d", u), "handle_lc": fmt.Sprintf("u%d", u), "wallet": fmt.Sprintf("0x%040d", u), "created_at": created})
+			for _, id := range ids {
+				fixtures["saves"] = append(fixtures["saves"], map[string]any{"user_id": u, "save_item_id": id, "save_type": "track", "created_at": time.Now().Add(-24 * time.Hour)})
+			}
+		}
+	}
+	yearAgo := time.Now().AddDate(-1, 0, 0)
+	for name, tc := range map[string]struct {
+		setup func(database.FixtureMap)
+		sql   string
+	}{
+		"ring": {setup: func(f database.FixtureMap) {
+			engagers(f, 2000, 160, yearAgo, 750, 751) // the same 160 accounts on both owners' tracks
+		}},
+		"new accounts": {setup: func(f database.FixtureMap) {
+			engagers(f, 2000, 30, time.Now().AddDate(0, 0, -3), 750)
+			engagers(f, 3000, 30, time.Now().AddDate(0, 0, -3), 751)
+		}},
+		"flagged owner": {sql: `UPDATE aggregate_user SET score = -1 WHERE user_id IN (50, 51)`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := emptyTestApp(t)
+			app.skipAuthCheck = true
+			fixtures := relatedFixtures()
+			fixtures["users"] = append(fixtures["users"], relatedTestUsers(50, 51)...)
+			fixtures["tracks"] = append(fixtures["tracks"],
+				map[string]any{"track_id": 750, "owner_id": 50, "title": "a", "genre": "Techno"},
+				map[string]any{"track_id": 751, "owner_id": 51, "title": "b", "genre": "Techno"},
+			)
+			for _, u := range []int{13, 14} {
+				for _, id := range []int{750, 751} {
+					fixtures["saves"] = append(fixtures["saves"], map[string]any{"user_id": u, "save_item_id": id, "save_type": "track", "created_at": time.Now().Add(-time.Hour)})
+				}
+			}
+			for _, id := range []int{750, 751} {
+				fixtures["aggregate_plays"] = append(fixtures["aggregate_plays"], map[string]any{"play_item_id": id, "count": 5000})
+			}
+			if tc.setup != nil {
+				tc.setup(fixtures)
+			}
+			database.Seed(app.pool.Replicas[0], fixtures)
+			if tc.sql != "" {
+				_, err := app.pool.Replicas[0].Exec(t.Context(), tc.sql)
+				require.NoError(t, err)
+			}
+
+			ids := relatedTrackIDs(t, app, 701, "")
+			assert.NotContains(t, ids, int32(750))
+			assert.NotContains(t, ids, int32(751))
+		})
+	}
+}
+
+// 160 established accounts saved 750 and only half of them also saved 751,
+// so neither is a ring and both stay.
+func TestV1TrackRelated_KeepsRealFans(t *testing.T) {
+	app := emptyTestApp(t)
+	app.skipAuthCheck = true
+	fixtures := relatedFixtures()
+	fixtures["users"] = append(fixtures["users"], relatedTestUsers(50, 51)...)
+	fixtures["tracks"] = append(fixtures["tracks"],
+		map[string]any{"track_id": 750, "owner_id": 50, "title": "a", "genre": "Techno"},
+		map[string]any{"track_id": 751, "owner_id": 51, "title": "b", "genre": "Techno"},
+	)
+	for u := 2000; u < 2160; u++ {
+		fixtures["users"] = append(fixtures["users"], relatedTestUsers(u)...)
+		fixtures["saves"] = append(fixtures["saves"], map[string]any{"user_id": u, "save_item_id": 750, "save_type": "track", "created_at": time.Now().Add(-24 * time.Hour)})
+		if u%2 == 0 {
+			fixtures["saves"] = append(fixtures["saves"], map[string]any{"user_id": u, "save_item_id": 751, "save_type": "track", "created_at": time.Now().Add(-24 * time.Hour)})
+		}
+	}
+	for _, u := range []int{13, 14} {
+		for _, id := range []int{750, 751} {
+			fixtures["saves"] = append(fixtures["saves"], map[string]any{"user_id": u, "save_item_id": id, "save_type": "track", "created_at": time.Now().Add(-time.Hour)})
+		}
+	}
+	for _, id := range []int{750, 751} {
+		fixtures["aggregate_plays"] = append(fixtures["aggregate_plays"], map[string]any{"play_item_id": id, "count": 5000})
+	}
+	database.Seed(app.pool.Replicas[0], fixtures)
+
+	ids := relatedTrackIDs(t, app, 701, "")
+	assert.Contains(t, ids, int32(750))
+	assert.Contains(t, ids, int32(751))
+}

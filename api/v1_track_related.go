@@ -25,6 +25,25 @@ const relatedTracksMaxPerArtist = 2
 // reposts; a heavy real listener has a few thousand.
 const relatedTracksMaxFanEngagements = 10000
 
+// A co-saved track with at least relatedTracksMaxEngagementUnchecked saves
+// plus reposts is left out when they come to more than
+// relatedTracksMaxEngagementPerPlay of its plays. This week's Electronic
+// trending tracks run 5% to 18%; five of seven tracks checked from a
+// save-and-repost ring in production ran 38% to 165%. The botfilter checks
+// below are for the rest.
+const (
+	relatedTracksMaxEngagementUnchecked = 100
+	relatedTracksMaxEngagementPerPlay   = 0.3
+)
+
+// Only saves and reposts from this many days back count toward botfilter's
+// checks, the same window trending uses.
+const relatedTracksEngagedDays = 30
+
+// How many of the best co-saved tracks get botfilter's checks. The rest
+// are dropped, since checking each one costs a scan of its engagers.
+const relatedTracksMaxJudged = 100
+
 // Co-saved tracks in the seed's genre get their score multiplied by this,
 // so a station leans toward the seed's sound without being locked to it.
 const relatedTracksSameGenreBoost = 1.5
@@ -33,7 +52,7 @@ const relatedTracksSameGenreBoost = 1.5
 // saves are worth reading: an established account in good standing, as
 // botfilter defines it, that doesn't save and repost at farm volume.
 const relatedFanOKSQL = `u.is_deactivated = false
-		   AND u.created_at < @establishedBefore::timestamp
+		   AND u.created_at < @botfilterEstablishedBefore::timestamp
 		   AND COALESCE(au.score, 0) >= 0
 		   AND COALESCE(au.track_save_count, 0) + COALESCE(au.repost_count, 0) <= @maxFanEngagements`
 
@@ -57,7 +76,11 @@ const relatedFanWeightSQL = `1 / SQRT(GREATEST(COALESCE(au.track_save_count, 0) 
 //     summed weight is divided by the square root of the track's own saves
 //     and reposts (item-item cosine), so a global hit that everyone saved
 //     doesn't top every station, and tracks in the seed's genre get
-//     relatedTracksSameGenreBoost.
+//     relatedTracksSameGenreBoost. Tracks with far more saves and reposts
+//     than plays are left out (see relatedTracksMaxEngagementPerPlay), and
+//     the best relatedTracksMaxJudged get the bot checks trending uses
+//     (flagged owner, engagement mostly from new or flagged accounts, or a
+//     ring of accounts engaging the same tracks; see botfilter).
 //  2. same_artist: the seed artist's most played other tracks. Mostly
 //     matters for new uploads that have no savers yet.
 //  3. genre_trending: this week's trending tracks in the seed's genre.
@@ -140,6 +163,32 @@ func (app *ApiServer) v1TrackRelated(c *fiber.Ctx) error {
 		JOIN aggregate_plays ap ON ap.play_item_id = ce.track_id AND ap.count >= 50
 		LEFT JOIN aggregate_track at ON at.track_id = ce.track_id
 		LEFT JOIN tracks ct ON ct.track_id = ce.track_id AND ct.is_current = true
+		-- Rings save and repost each other's uploads far more than anyone
+		-- listens to them.
+		WHERE COALESCE(at.save_count, 0) + COALESCE(at.repost_count, 0) < @maxEngagementUnchecked
+		   OR COALESCE(at.save_count, 0) + COALESCE(at.repost_count, 0) <= ap.count * @maxEngagementPerPlay::float
+	),
+	-- The best co-saved picks get the same bot checks trending uses: owner
+	-- in good standing, enough engagement from established accounts, and
+	-- no ring of accounts engaging the same tracks (see botfilter).
+	co_judged AS (
+		SELECT cs.track_id, t.owner_id
+		FROM cand_co_saved cs
+		JOIN tracks t ON t.track_id = cs.track_id AND t.is_current = true
+		ORDER BY cs.score DESC, cs.track_id DESC
+		LIMIT @maxJudged
+	),
+	co_engagement AS (` + botfilter.EngagementSQL("co_judged") + `),
+	co_coordinated AS (` + botfilter.CoordinatedSQL("co_judged") + `),
+	cand_co_saved_ok AS (
+		SELECT cs.*
+		FROM cand_co_saved cs
+		JOIN co_judged cj ON cj.track_id = cs.track_id
+		LEFT JOIN aggregate_user oau ON oau.user_id = cj.owner_id
+		LEFT JOIN co_engagement eng ON eng.track_id = cs.track_id
+		WHERE ` + botfilter.OwnerOKSQL("oau") + `
+		  AND ` + botfilter.EngagementOKSQL("eng") + `
+		  AND cs.track_id NOT IN (SELECT track_id FROM co_coordinated)
 	),
 	cand_same_artist AS (
 		SELECT t.track_id, 2 AS prio, COALESCE(ap.count, 0)::float AS score
@@ -177,7 +226,7 @@ func (app *ApiServer) v1TrackRelated(c *fiber.Ctx) error {
 		-- A track found by several sources keeps its best one.
 		SELECT DISTINCT ON (track_id) track_id, prio, score
 		FROM (
-			SELECT * FROM cand_co_saved
+			SELECT * FROM cand_co_saved_ok
 			UNION ALL SELECT * FROM cand_same_artist
 			UNION ALL SELECT * FROM cand_genre_trending
 			UNION ALL SELECT * FROM cand_trending
@@ -226,18 +275,26 @@ func (app *ApiServer) v1TrackRelated(c *fiber.Ctx) error {
 	LIMIT @limit OFFSET @offset
 	`
 
-	rows, err := app.pool.Query(c.Context(), sql, pgx.NamedArgs{
-		"trackId":           trackId,
-		"exclusions":        exclusions,
-		"myId":              myId,
-		"authedWallet":      authedWallet,
-		"maxPerArtist":      relatedTracksMaxPerArtist,
-		"maxFanEngagements": relatedTracksMaxFanEngagements,
-		"sameGenreBoost":    relatedTracksSameGenreBoost,
-		"establishedBefore": time.Now().AddDate(0, 0, -botfilter.EstablishedAccountDays),
-		"limit":             params.Limit,
-		"offset":            params.Offset,
-	})
+	now := time.Now()
+	args := botfilter.Args(now, now.AddDate(0, 0, -relatedTracksEngagedDays))
+	for k, v := range map[string]any{
+		"trackId":                trackId,
+		"exclusions":             exclusions,
+		"myId":                   myId,
+		"authedWallet":           authedWallet,
+		"maxPerArtist":           relatedTracksMaxPerArtist,
+		"maxFanEngagements":      relatedTracksMaxFanEngagements,
+		"sameGenreBoost":         relatedTracksSameGenreBoost,
+		"maxEngagementUnchecked": relatedTracksMaxEngagementUnchecked,
+		"maxEngagementPerPlay":   relatedTracksMaxEngagementPerPlay,
+		"maxJudged":              relatedTracksMaxJudged,
+		"limit":                  params.Limit,
+		"offset":                 params.Offset,
+	} {
+		args[k] = v
+	}
+
+	rows, err := app.pool.Query(c.Context(), sql, args)
 	if err != nil {
 		return err
 	}

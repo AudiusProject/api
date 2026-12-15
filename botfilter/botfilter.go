@@ -18,8 +18,9 @@
 // The trending job also drops tracks whose engagement is coordinated: at
 // least CoordinatedMinEngagers distinct engagers, of whom at least
 // CoordinatedShare also engaged one other judged track by a different owner
-// (see DistinctEngagersSQL). Weekly Rotation reads trending scores, so it
-// inherits that rule without running it per request.
+// (see CoordinatedSQL). Weekly Rotation reads trending scores, so it
+// inherits that rule without running it per request. The related-tracks
+// endpoint runs all three rules on its "fans also saved" picks.
 package botfilter
 
 import (
@@ -91,6 +92,44 @@ func EngagementSQL(candidates string) string {
 func DistinctEngagersSQL(candidates string) string {
 	return fmt.Sprintf(`SELECT DISTINCT e.track_id, e.user_id FROM (%s) e`,
 		engagementRowsSQL(candidates))
+}
+
+// CoordinatedSQL returns a query whose rows are the track_ids in candidates
+// (any relation with track_id and owner_id columns) whose engagement is
+// coordinated: at least @botfilterCoordinatedMin distinct engagers, of whom
+// at least @botfilterCoordinatedShare also engaged one other candidate by a
+// different owner. Only candidates with at least @botfilterMinEngagers
+// engagers count as that other track. Only saves and reposts made at or
+// after @botfilterEngagedSince count. It needs the named args from Args.
+func CoordinatedSQL(candidates string) string {
+	return fmt.Sprintf(`
+		WITH bf_engagers AS (%[2]s),
+		bf_engager_counts AS (
+			SELECT track_id, COUNT(*) AS n FROM bf_engagers
+			GROUP BY track_id
+			HAVING COUNT(*) >= @botfilterMinEngagers::int
+		),
+		bf_judged_engagers AS (
+			SELECT DISTINCT e.track_id, e.user_id, c.owner_id
+			FROM bf_engagers e
+			JOIN bf_engager_counts USING (track_id)
+			JOIN %[1]s c USING (track_id)
+		),
+		bf_shared AS (
+			SELECT a.track_id, b.track_id AS other_track_id, COUNT(*) AS n
+			FROM bf_judged_engagers a
+			JOIN bf_engager_counts ac ON ac.track_id = a.track_id
+			  AND ac.n >= @botfilterCoordinatedMin::int
+			JOIN bf_judged_engagers b ON b.user_id = a.user_id
+			  AND b.owner_id <> a.owner_id
+			GROUP BY a.track_id, b.track_id
+		)
+		SELECT sh.track_id
+		FROM bf_shared sh
+		JOIN bf_engager_counts ec ON ec.track_id = sh.track_id
+		GROUP BY sh.track_id, ec.n
+		HAVING MAX(sh.n)::float8 / ec.n >= @botfilterCoordinatedShare::float8
+	`, candidates, DistinctEngagersSQL(candidates))
 }
 
 // EngagementOKSQL is a boolean expression that is true when the row of the

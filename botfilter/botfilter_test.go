@@ -22,4 +22,6 @@ func TestSQLUsesAliases(t *testing.T) {
 	assert.Contains(t, EngagementSQL("cands"), "JOIN cands c ON c.track_id = r.repost_item_id")
 	assert.Contains(t, EngagementOKSQL("x"), "x.established_engagers::float8 / x.engagers")
 	assert.Equal(t, "COALESCE(o.score, 0) >= 0", OwnerOKSQL("o"))
+	assert.Contains(t, CoordinatedSQL("cands"), "JOIN cands c USING (track_id)")
+	assert.Contains(t, CoordinatedSQL("cands"), "JOIN cands c ON c.track_id = s.save_item_id")
 }
