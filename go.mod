@@ -7,7 +7,7 @@ require (
 	github.com/AlecAivazis/survey/v2 v2.3.7
 	github.com/Doist/unfurlist v0.0.0-20250409100812-515f2735f8e5
 	github.com/OpenAudio/go-openaudio v1.14.3-0.20261111202213-17aab31f4cae
-	github.com/OpenAudio/go-openaudio/pkg/etl v1.7.1-0.20261111202213-17aab31f4cae
+	github.com/OpenAudio/go-openaudio/pkg/etl v1.7.1-0.20261215184724-8ff71a36ae5f
 	github.com/aquasecurity/esquery v0.2.0
 	github.com/axiomhq/axiom-go v0.23.0
 	github.com/axiomhq/hyperloglog v0.2.5
