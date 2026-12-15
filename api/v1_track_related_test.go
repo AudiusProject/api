@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -34,7 +35,7 @@ func relatedTestUsers(ids ...int) []map[string]any {
 	users := []map[string]any{}
 	for _, id := range ids {
 		h := fmt.Sprintf("u%d", id)
-		users = append(users, map[string]any{"user_id": id, "handle": h, "handle_lc": h, "wallet": fmt.Sprintf("0x%040d", id)})
+		users = append(users, map[string]any{"user_id": id, "handle": h, "handle_lc": h, "wallet": fmt.Sprintf("0x%040d", id), "created_at": time.Now().AddDate(-1, 0, 0)})
 	}
 	return users
 }
@@ -163,4 +164,99 @@ func TestV1TracksRecommended_HonorsExclusionList(t *testing.T) {
 	require.Equal(t, 200, status, string(body))
 	require.Len(t, resp.Data, 1)
 	assert.Equal(t, trashid.MustEncodeHashID(701), resp.Data[0].ID)
+}
+
+// Fans 11 and 12 saved the seed 701 and 740. Fans 15-18 also saved the
+// seed, but they save everything, so their shared pick 741 comes after 740
+// even though more of them saved it.
+func TestV1TrackRelated_LightSaversOutweighHeavySavers(t *testing.T) {
+	app := emptyTestApp(t)
+	app.skipAuthCheck = true
+	fixtures := relatedFixtures()
+	fixtures["users"] = append(fixtures["users"], relatedTestUsers(15, 16, 17, 18, 40, 41)...)
+	fixtures["tracks"] = append(fixtures["tracks"],
+		map[string]any{"track_id": 740, "owner_id": 40, "title": "light savers", "genre": "Pop"},
+		map[string]any{"track_id": 741, "owner_id": 41, "title": "heavy savers", "genre": "Pop"},
+	)
+	for _, u := range []int{11, 12} {
+		fixtures["saves"] = append(fixtures["saves"], map[string]any{"user_id": u, "save_item_id": 740, "save_type": "track", "created_at": time.Now().Add(-time.Hour)})
+	}
+	for _, u := range []int{15, 16, 17, 18} {
+		fixtures["saves"] = append(fixtures["saves"],
+			map[string]any{"user_id": u, "save_item_id": 701, "save_type": "track"},
+			map[string]any{"user_id": u, "save_item_id": 741, "save_type": "track", "created_at": time.Now().Add(-time.Hour)},
+		)
+	}
+	fixtures["aggregate_plays"] = append(fixtures["aggregate_plays"],
+		map[string]any{"play_item_id": 740, "count": 500},
+		map[string]any{"play_item_id": 741, "count": 500},
+	)
+	database.Seed(app.pool.Replicas[0], fixtures)
+	// The save triggers count each fan's saves; give 15-18 a big history.
+	_, err := app.pool.Replicas[0].Exec(t.Context(), `UPDATE aggregate_user SET track_save_count = 5000 WHERE user_id IN (15, 16, 17, 18)`)
+	require.NoError(t, err)
+
+	ids := relatedTrackIDs(t, app, 701, "")
+	require.Contains(t, ids, int32(740))
+	require.Contains(t, ids, int32(741))
+	assert.Less(t, slices.Index(ids, int32(740)), slices.Index(ids, int32(741)), "%v", ids)
+}
+
+// Fans who are flagged, new or save at farm volume aren't read at all, so
+// what only they co-saved never shows up as co-saved.
+func TestV1TrackRelated_SkipsUntrustedFans(t *testing.T) {
+	for name, sql := range map[string]string{
+		"flagged":     `UPDATE aggregate_user SET score = -1 WHERE user_id IN (15, 16)`,
+		"new account": `UPDATE users SET created_at = NOW() - INTERVAL '3 days' WHERE user_id IN (15, 16)`,
+		"farm volume": `UPDATE aggregate_user SET repost_count = 40000 WHERE user_id IN (15, 16)`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := emptyTestApp(t)
+			app.skipAuthCheck = true
+			fixtures := relatedFixtures()
+			fixtures["users"] = append(fixtures["users"], relatedTestUsers(15, 16, 42)...)
+			fixtures["tracks"] = append(fixtures["tracks"], map[string]any{"track_id": 742, "owner_id": 42, "title": "only untrusted fans", "genre": "Pop"})
+			for _, u := range []int{15, 16} {
+				fixtures["saves"] = append(fixtures["saves"],
+					map[string]any{"user_id": u, "save_item_id": 701, "save_type": "track"},
+					map[string]any{"user_id": u, "save_item_id": 742, "save_type": "track", "created_at": time.Now().Add(-time.Hour)},
+				)
+			}
+			fixtures["aggregate_plays"] = append(fixtures["aggregate_plays"], map[string]any{"play_item_id": 742, "count": 500})
+			database.Seed(app.pool.Replicas[0], fixtures)
+
+			require.Equal(t, int32(742), relatedTrackIDs(t, app, 701, "")[0], "trusted, 742 is the top co-saved pick")
+
+			_, err := app.pool.Replicas[0].Exec(t.Context(), sql)
+			require.NoError(t, err)
+			assert.Equal(t, []int32{702, 703, 706, 707, 708}, relatedTrackIDs(t, app, 701, ""))
+		})
+	}
+}
+
+// 743 (House, like the seed) and 744 (Pop) were co-saved by the same fans
+// and are equally popular; the seed's genre goes first.
+func TestV1TrackRelated_PrefersSeedGenre(t *testing.T) {
+	app := emptyTestApp(t)
+	app.skipAuthCheck = true
+	fixtures := relatedFixtures()
+	fixtures["users"] = append(fixtures["users"], relatedTestUsers(43, 44)...)
+	fixtures["tracks"] = append(fixtures["tracks"],
+		map[string]any{"track_id": 743, "owner_id": 43, "title": "house", "genre": "House"},
+		map[string]any{"track_id": 744, "owner_id": 44, "title": "pop", "genre": "Pop"},
+	)
+	for _, u := range []int{13, 14} {
+		for _, id := range []int{743, 744} {
+			fixtures["saves"] = append(fixtures["saves"], map[string]any{"user_id": u, "save_item_id": id, "save_type": "track", "created_at": time.Now().Add(-time.Hour)})
+		}
+	}
+	for _, id := range []int{743, 744} {
+		fixtures["aggregate_plays"] = append(fixtures["aggregate_plays"], map[string]any{"play_item_id": id, "count": 500})
+	}
+	database.Seed(app.pool.Replicas[0], fixtures)
+
+	ids := relatedTrackIDs(t, app, 701, "")
+	require.Contains(t, ids, int32(743))
+	require.Contains(t, ids, int32(744))
+	assert.Less(t, slices.Index(ids, int32(743)), slices.Index(ids, int32(744)), "%v", ids)
 }
