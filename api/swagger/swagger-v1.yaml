@@ -4133,6 +4133,67 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/remixes_response"
+  /tracks/{track_id}/related:
+    get:
+      tags:
+        - tracks
+      description:
+        Get tracks to play after the given track, ranked by how often the
+        people who saved or reposted it also saved or reposted them, then the
+        same artist's popular tracks, then trending in the track's genre
+      operationId: Get Related Tracks
+      security:
+        - {}
+        - OAuth2:
+            - read
+      parameters:
+        - name: track_id
+          in: path
+          description: A Track ID
+          required: true
+          schema:
+            type: string
+        - name: offset
+          in: query
+          description:
+            The number of items to skip. Useful for pagination (page number
+            * limit)
+          schema:
+            type: integer
+        - name: limit
+          in: query
+          description: The number of items to fetch
+          schema:
+            type: integer
+        - name: exclusion_list
+          in: query
+          description: List of track ids to leave out, such as tracks already in the queue
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: user_id
+          in: query
+          description:
+            The user ID of the user making the request. Tracks they played in
+            the last 7 days are left out
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/tracks_response"
+        "400":
+          description: Bad request
+          content: {}
+        "500":
+          description: Server error
+          content: {}
   /tracks/{track_id}/remixing:
     get:
       tags:
