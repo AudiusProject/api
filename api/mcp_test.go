@@ -370,6 +370,13 @@ func TestMcp_ConsentNeedsCookieAndOrigin(t *testing.T) {
 	assert.Equal(t, 403, post(mcpTestPublicURL, nil, "approve").StatusCode, "no cookie")
 	assert.Equal(t, 403, post(mcpTestPublicURL, &http.Cookie{Name: cookie.Name, Value: "wrong"}, "approve").StatusCode, "wrong cookie")
 	assert.Equal(t, 403, post("https://evil.example.com", cookie, "approve").StatusCode, "cross-site post")
+	assert.Equal(t, 403, post("null", nil, "approve").StatusCode, "null origin without cookie")
+	assert.Equal(t, "same-origin", res.Header.Get("Referrer-Policy"), "consent page must let the browser send its Origin")
+
+	// Browsers send "Origin: null" when the page's referrer policy or their
+	// privacy settings hide it; the cookie still proves it's our own form.
+	nullRes := post("null", cookie, "deny")
+	require.Equal(t, 302, nullRes.StatusCode, "null origin with the right cookie")
 
 	res = post(mcpTestPublicURL, cookie, "deny")
 	require.Equal(t, 302, res.StatusCode)

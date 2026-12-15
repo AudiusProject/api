@@ -330,7 +330,10 @@ button{flex:1;border:0;border-radius:8px;padding:12px;font-size:16px;cursor:poin
 func (m *mcpService) setConsentPageHeaders(c *fiber.Ctx) {
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	c.Set(fiber.HeaderXFrameOptions, "DENY")
-	c.Set(fiber.HeaderReferrerPolicy, "no-referrer")
+	// "same-origin", not "no-referrer": with no-referrer, browsers send
+	// "Origin: null" on the consent form's own POST, which the Origin check
+	// below then rejected. same-origin still sends nothing cross-site.
+	c.Set(fiber.HeaderReferrerPolicy, "same-origin")
 	c.Set(fiber.HeaderXContentTypeOptions, "nosniff")
 	c.Set(fiber.HeaderContentSecurityPolicy, "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
 }
@@ -427,8 +430,11 @@ func (m *mcpService) authorizeGet(c *fiber.Ctx) error {
 func (m *mcpService) authorizePost(c *fiber.Ctx) error {
 	m.setConsentPageHeaders(c)
 
-	// The form only ever posts from our own page.
-	if origin := c.Get(fiber.HeaderOrigin); origin != "" && origin != m.publicOrigin() {
+	// The form only ever posts from our own page. Some browsers send
+	// "Origin: null" for it (privacy settings, in-app browsers); that is let
+	// through here because the SameSite=Strict consent cookie checked below,
+	// bound to this exact form, is what stops cross-site posts.
+	if origin := c.Get(fiber.HeaderOrigin); origin != "" && origin != "null" && origin != m.publicOrigin() {
 		return c.Status(fiber.StatusForbidden).SendString("Request blocked.")
 	}
 	var form mcpAuthorizeForm
