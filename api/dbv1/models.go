@@ -1620,20 +1620,6 @@ type MvDashboardTransactionType struct {
 	TransactionCount int64  `json:"transaction_count"`
 }
 
-// Queue of ManageEntity transactions to be forwarded to the new Core chain (audius-mainnet-v2) during genesis migration.
-type NewChainQueue struct {
-	ID        int64              `json:"id"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	// Protobuf-serialized ManageEntityLegacy message.
-	TxData []byte `json:"tx_data"`
-	// Block height on the old chain where this transaction was confirmed. NULL if confirmation was not recorded (e.g. relay restart).
-	ConfirmedBlock pgtype.Int8 `json:"confirmed_block"`
-	// When this row was forwarded to the new chain, or when it was marked skipped. NULL means pending.
-	FlushedAt pgtype.Timestamptz `json:"flushed_at"`
-	// Set when flushed_at was recorded without actually forwarding: 'backfilled' (covered by the genesis backfill) or 'corrupt' (tx_data failed to unmarshal).
-	SkipReason pgtype.Text `json:"skip_reason"`
-}
-
 type Notification struct {
 	ID          int64       `json:"id"`
 	Specifier   string      `json:"specifier"`
