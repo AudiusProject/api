@@ -48,6 +48,20 @@ const relatedTracksMaxJudged = 100
 // so a station leans toward the seed's sound without being locked to it.
 const relatedTracksSameGenreBoost = 1.5
 
+// Bot rings follow each other, so most of a ring account's follows are
+// other accounts that signed up within days of each other, while a real
+// listener follows artists who joined over years. A seed fan who follows at
+// least relatedTracksRingMinFollows accounts, and for whom
+// relatedTracksRingCohortShare of them signed up in the same
+// relatedTracksRingCohortWeeks weeks, is left out. Only each fan's
+// relatedTracksMaxFollowsRead latest follows are read.
+const (
+	relatedTracksRingMinFollows  = 50
+	relatedTracksRingCohortShare = 0.4
+	relatedTracksRingCohortWeeks = 3
+	relatedTracksMaxFollowsRead  = 500
+)
+
 // relatedFanOKSQL is true for a seed fan (users u, aggregate_user au) whose
 // saves are worth reading: an established account in good standing, as
 // botfilter defines it, that doesn't save and repost at farm volume.
@@ -72,7 +86,9 @@ const relatedFanWeightSQL = `1 / SQRT(GREATEST(COALESCE(au.track_save_count, 0) 
 //     someone who saves everything says less about taste than someone who
 //     saves a few things; accounts that save and repost at farm volume
 //     (over relatedTracksMaxFanEngagements) or are under 30 days old or have a
-//     negative anti-abuse score aren't sampled at all (see botfilter). The
+//     negative anti-abuse score aren't sampled at all (see botfilter), and
+//     sampled fans who follow mostly one signup cohort are dropped (see
+//     relatedTracksRingCohortShare). The
 //     summed weight is divided by the square root of the track's own saves
 //     and reposts (item-item cosine), so a global hit that everyone saved
 //     doesn't top every station, and tracks in the seed's genre get
@@ -113,7 +129,7 @@ func (app *ApiServer) v1TrackRelated(c *fiber.Ctx) error {
 		FROM tracks
 		WHERE track_id = @trackId AND is_current = true
 	),
-	seed_fans AS (
+	seed_fans_sampled AS (
 		(SELECT s.user_id, ` + relatedFanWeightSQL + ` AS w
 		 FROM saves s
 		 JOIN users u ON u.user_id = s.user_id AND u.is_current = true
@@ -131,6 +147,40 @@ func (app *ApiServer) v1TrackRelated(c *fiber.Ctx) error {
 		   AND r.is_delete = false AND r.is_current = true
 		   AND ` + relatedFanOKSQL + `
 		 ORDER BY r.user_id DESC LIMIT 50)
+	),
+	-- How many of each fan's latest follows signed up in each week.
+	fan_follow_weeks AS (
+		SELECT f.user_id,
+		       FLOOR(EXTRACT(EPOCH FROM fu.created_at) / 604800)::bigint AS wk,
+		       COUNT(*) AS n
+		FROM seed_fans_sampled f
+		CROSS JOIN LATERAL (
+			SELECT fo.followee_user_id FROM follows fo
+			WHERE fo.follower_user_id = f.user_id
+			  AND fo.is_current = true AND fo.is_delete = false
+			ORDER BY fo.created_at DESC
+			LIMIT @maxFollowsRead
+		) fo
+		JOIN users fu ON fu.user_id = fo.followee_user_id AND fu.is_current = true
+		GROUP BY f.user_id, wk
+	),
+	-- Fans whose follows are mostly one signup cohort (see
+	-- relatedTracksRingCohortShare).
+	ring_fans AS (
+		SELECT a.user_id
+		FROM fan_follow_weeks a
+		JOIN (SELECT user_id, SUM(n) AS total FROM fan_follow_weeks GROUP BY user_id) t
+		  ON t.user_id = a.user_id
+		JOIN fan_follow_weeks b
+		  ON b.user_id = a.user_id AND b.wk >= a.wk AND b.wk < a.wk + @ringCohortWeeks
+		WHERE t.total >= @ringMinFollows
+		GROUP BY a.user_id, a.wk, t.total
+		HAVING SUM(b.n)::float / t.total >= @ringCohortShare::float
+	),
+	seed_fans AS (
+		SELECT f.user_id, f.w
+		FROM seed_fans_sampled f
+		WHERE f.user_id NOT IN (SELECT user_id FROM ring_fans)
 	),
 	co_engaged AS (
 		-- The lateral UNION gives each fan one row per track, so COUNT(*)
@@ -288,6 +338,10 @@ func (app *ApiServer) v1TrackRelated(c *fiber.Ctx) error {
 		"maxEngagementUnchecked": relatedTracksMaxEngagementUnchecked,
 		"maxEngagementPerPlay":   relatedTracksMaxEngagementPerPlay,
 		"maxJudged":              relatedTracksMaxJudged,
+		"ringMinFollows":         relatedTracksRingMinFollows,
+		"ringCohortShare":        relatedTracksRingCohortShare,
+		"ringCohortWeeks":        relatedTracksRingCohortWeeks,
+		"maxFollowsRead":         relatedTracksMaxFollowsRead,
 		"limit":                  params.Limit,
 		"offset":                 params.Offset,
 	} {

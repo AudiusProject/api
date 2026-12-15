@@ -383,3 +383,58 @@ func TestV1TrackRelated_KeepsRealFans(t *testing.T) {
 	assert.Contains(t, ids, int32(750))
 	assert.Contains(t, ids, int32(751))
 }
+
+// Fans 13 and 14 saved the seed 701 and also 760. Whether 760 counts
+// depends on who they follow: a ring account's follows are mostly other
+// accounts that signed up within days of each other.
+func TestV1TrackRelated_SkipsRingFans(t *testing.T) {
+	ringStart := time.Now().AddDate(-1, -2, 0)
+	for name, tc := range map[string]struct {
+		follows int
+		created func(i int) time.Time
+		want    bool
+	}{
+		"ring":               {follows: 60, created: func(i int) time.Time { return ringStart.Add(time.Duration(i%10) * 24 * time.Hour) }, want: false},
+		"follows span years": {follows: 60, created: func(i int) time.Time { return ringStart.AddDate(0, 0, -14*i) }, want: true},
+		"too few follows":    {follows: 40, created: func(i int) time.Time { return ringStart }, want: true},
+		"a third from one cohort": {follows: 60, created: func(i int) time.Time {
+			if i < 20 {
+				return ringStart
+			}
+			return ringStart.AddDate(0, 0, -14*i)
+		}, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := emptyTestApp(t)
+			app.skipAuthCheck = true
+			fixtures := relatedFixtures()
+			fixtures["users"] = append(fixtures["users"], relatedTestUsers(60)...)
+			fixtures["tracks"] = append(fixtures["tracks"],
+				map[string]any{"track_id": 760, "owner_id": 60, "title": "co-saved by ring", "genre": "Techno"},
+			)
+			fixtures["aggregate_plays"] = append(fixtures["aggregate_plays"], map[string]any{"play_item_id": 760, "count": 500})
+			fixtures["follows"] = []map[string]any{}
+			for i := 0; i < tc.follows; i++ {
+				u := 3000 + i
+				h := fmt.Sprintf("u%d", u)
+				fixtures["users"] = append(fixtures["users"], map[string]any{"user_id": u, "handle": h, "handle_lc": h, "wallet": fmt.Sprintf("0x%040d", u), "created_at": tc.created(i)})
+				for _, fan := range []int{13, 14} {
+					fixtures["follows"] = append(fixtures["follows"], map[string]any{"follower_user_id": fan, "followee_user_id": u})
+				}
+			}
+			for _, fan := range []int{13, 14} {
+				fixtures["saves"] = append(fixtures["saves"], map[string]any{"user_id": fan, "save_item_id": 760, "save_type": "track", "created_at": time.Now().Add(-time.Hour)})
+			}
+			database.Seed(app.pool.Replicas[0], fixtures)
+
+			ids := relatedTrackIDs(t, app, 701, "")
+			if tc.want {
+				assert.Contains(t, ids, int32(760))
+			} else {
+				assert.NotContains(t, ids, int32(760))
+			}
+			// 702 has three savers, so losing fan 13 still leaves it in.
+			assert.Contains(t, ids, int32(702))
+		})
+	}
+}
