@@ -13471,6 +13471,13 @@ COMMENT ON INDEX public.comments_blocknumber_idx IS 'Range scans by blocknumber 
 
 
 --
+-- Name: comments_fan_club_entity_created_at_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comments_fan_club_entity_created_at_idx ON public.comments USING btree (entity_id, created_at DESC) INCLUDE (comment_id, user_id) WHERE ((entity_type = 'FanClub'::text) AND (is_delete = false));
+
+
+--
 -- Name: comments_track_entity_created_at_idx; Type: INDEX; Schema: public; Owner: -
 --
 
