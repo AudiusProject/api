@@ -9920,6 +9920,14 @@ paths:
           description: Include user data with feed items
           schema:
             type: boolean
+        - name: include_posts
+          in: query
+          description:
+            Include public posts that followed artists wrote on their own page,
+            as items of type post
+          schema:
+            type: boolean
+            default: false
         - name: followee_user_id
           in: query
           description: A list of followed users to prioritize in feed generation
@@ -16494,11 +16502,13 @@ components:
       oneOf:
         - $ref: "#/components/schemas/track_feed_item"
         - $ref: "#/components/schemas/playlist_feed_item"
+        - $ref: "#/components/schemas/post_feed_item"
       discriminator:
         propertyName: type
         mapping:
           track: "#/components/schemas/track_feed_item"
           playlist: "#/components/schemas/playlist_feed_item"
+          post: "#/components/schemas/post_feed_item"
     cover_art:
       type: object
       properties:
@@ -17569,6 +17579,16 @@ components:
           description: Per-token-account breakdown of the user's holdings for this coin. Populated by GET /v1/users/{id}/coins; omitted by GET /v1/wallet/{walletId}/coins.
           items:
             $ref: "#/components/schemas/user_coin_account"
+    post_feed_item:
+      required:
+        - item
+        - type
+      type: object
+      properties:
+        type:
+          type: string
+        item:
+          $ref: "#/components/schemas/comment"
     track_feed_item:
       required:
         - item
