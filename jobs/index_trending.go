@@ -270,6 +270,9 @@ func (j *TrendingJob) computeTrendingTracks(ctx context.Context, trendingType, v
 	if err := j.dropBottedTracks(ctx, tx, trendingType, version); err != nil {
 		return fmt.Errorf("drop botted tracks: %w", err)
 	}
+	if err := j.dropAiTracks(ctx, tx, trendingType, version); err != nil {
+		return fmt.Errorf("drop ai tracks: %w", err)
+	}
 
 	return tx.Commit(ctx)
 }
@@ -327,6 +330,37 @@ func (j *TrendingJob) dropBottedTracks(ctx context.Context, tx pgx.Tx, trendingT
 		return err
 	}
 	j.logger.Info("Dropped botted tracks from trending",
+		zap.String("type", trendingType),
+		zap.String("version", version),
+		zap.Int64("rows", tag.RowsAffected()))
+	return nil
+}
+
+// dropAiTracks removes week and month scores for AI-generated tracks: ones
+// the artist marked, ones a reviewer confirmed, and ones waiting in the AI
+// review queue (see api/v1_tracks_ai.go). Like dropBottedTracks, this keeps
+// them out of every trending reader. They stay up and playable.
+func (j *TrendingJob) dropAiTracks(ctx context.Context, tx pgx.Tx, trendingType, version string) error {
+	tag, err := tx.Exec(ctx, `
+		DELETE FROM track_trending_scores tts
+		USING tracks t
+		WHERE t.track_id = tts.track_id
+		  AND t.is_current = true
+		  AND tts.type = $1
+		  AND tts.version = $2
+		  AND tts.time_range IN ('week', 'month')
+		  AND (
+			t.is_ai_generated
+			OR EXISTS (
+				SELECT 1 FROM track_ai_reviews r
+				WHERE r.track_id = tts.track_id AND r.status IN ('pending', 'confirmed')
+			)
+		  )
+	`, trendingType, version)
+	if err != nil {
+		return err
+	}
+	j.logger.Info("Dropped AI tracks from trending",
 		zap.String("type", trendingType),
 		zap.String("version", version),
 		zap.Int64("rows", tag.RowsAffected()))

@@ -233,7 +233,16 @@ SELECT
   is_owned_by_user,
   t.access_authorities,
   t.feedback_requested_at,
-  (t.feedback_requested_at IS NOT NULL)::bool AS feedback_requested
+  (t.feedback_requested_at IS NOT NULL)::bool AS feedback_requested,
+  t.is_ai_generated,
+  (t.is_ai_generated OR EXISTS (
+    SELECT 1 FROM track_ai_reviews air
+    WHERE air.track_id = t.track_id AND air.status = 'confirmed'
+  ))::bool AS is_ai_labeled,
+  EXISTS (
+    SELECT 1 FROM track_ai_flags af
+    WHERE af.track_id = t.track_id AND af.user_id = $1
+  )::bool AS has_current_user_flagged_ai
 
 FROM tracks t
 JOIN aggregate_track using (track_id)
@@ -335,6 +344,9 @@ type GetTracksRow struct {
 	AccessAuthorities                  []string        `json:"access_authorities"`
 	FeedbackRequestedAt                *time.Time      `json:"feedback_requested_at"`
 	FeedbackRequested                  bool            `json:"feedback_requested"`
+	IsAiGenerated                      bool            `json:"is_ai_generated"`
+	IsAiLabeled                        bool            `json:"is_ai_labeled"`
+	HasCurrentUserFlaggedAi            bool            `json:"has_current_user_flagged_ai"`
 }
 
 // MATERIALIZED forces this CTE to compute once per call. Without it the
@@ -432,6 +444,9 @@ func (q *Queries) GetTracks(ctx context.Context, arg GetTracksParams) ([]GetTrac
 			&i.AccessAuthorities,
 			&i.FeedbackRequestedAt,
 			&i.FeedbackRequested,
+			&i.IsAiGenerated,
+			&i.IsAiLabeled,
+			&i.HasCurrentUserFlaggedAi,
 		); err != nil {
 			return nil, err
 		}

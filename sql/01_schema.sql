@@ -6618,6 +6618,7 @@ CREATE TABLE public.tracks (
     territory_codes text[],
     access_authorities text[],
     feedback_requested_at timestamp without time zone,
+    is_ai_generated boolean DEFAULT false NOT NULL,
     CONSTRAINT check_territory_codes CHECK (public.validate_territory_codes(territory_codes))
 );
 
@@ -10695,6 +10696,46 @@ CREATE MATERIALIZED VIEW public.tag_track_user AS
 
 
 --
+-- Name: track_ai_flags; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.track_ai_flags (
+    track_id integer NOT NULL,
+    user_id integer NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: TABLE track_ai_flags; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.track_ai_flags IS 'Listener reports that a track is AI-generated, one per account per track. Only flags from established accounts count toward review.';
+
+
+--
+-- Name: track_ai_reviews; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.track_ai_reviews (
+    track_id integer NOT NULL,
+    status text DEFAULT 'pending'::text NOT NULL,
+    queued_at timestamp with time zone DEFAULT now() NOT NULL,
+    reviewed_by integer,
+    reviewed_at timestamp with time zone,
+    appealed_at timestamp with time zone,
+    CONSTRAINT track_ai_reviews_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'confirmed'::text, 'dismissed'::text])))
+);
+
+
+--
+-- Name: TABLE track_ai_reviews; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.track_ai_reviews IS 'AI review queue. pending: waiting for a reviewer (kept out of trending). confirmed: labeled AI-generated. dismissed: flags overturned. appealed_at: the artist asked for a second look at a confirmed track.';
+
+
+--
 -- Name: track_collaborators; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -13075,6 +13116,22 @@ ALTER TABLE ONLY public.supporter_rank_ups
 
 
 --
+-- Name: track_ai_flags track_ai_flags_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.track_ai_flags
+    ADD CONSTRAINT track_ai_flags_pkey PRIMARY KEY (track_id, user_id);
+
+
+--
+-- Name: track_ai_reviews track_ai_reviews_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.track_ai_reviews
+    ADD CONSTRAINT track_ai_reviews_pkey PRIMARY KEY (track_id);
+
+
+--
 -- Name: track_collaborators track_collaborators_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -15372,6 +15429,20 @@ CREATE INDEX tracks_ai_attribution_user_id ON public.tracks USING btree (ai_attr
 --
 
 CREATE INDEX tracks_blocknumber_idx ON public.tracks USING btree (blocknumber);
+
+
+--
+-- Name: track_ai_flags_created_at_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX track_ai_flags_created_at_idx ON public.track_ai_flags USING btree (created_at);
+
+
+--
+-- Name: track_ai_reviews_status_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX track_ai_reviews_status_idx ON public.track_ai_reviews USING btree (status, queued_at);
 
 
 --

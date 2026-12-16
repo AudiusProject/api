@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"api.audius.co/database"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -328,5 +329,60 @@ func TestTrendingJob_DropsBottedTracks(t *testing.T) {
 		}
 		require.NoError(t, rows.Err())
 		assert.ElementsMatch(t, []int32{401, 402, 407, 408}, ids, timeRange)
+	}
+}
+
+func TestTrendingJob_DropsAiTracks(t *testing.T) {
+	pool := database.CreateTestDatabase(t, "test_jobs")
+	defer pool.Close()
+	ctx := context.Background()
+
+	now := time.Now()
+	track := func(id int, aiMarked bool) map[string]any {
+		return map[string]any{
+			"track_id": id, "owner_id": 1, "title": fmt.Sprintf("T%d", id),
+			"release_date":    now.Add(-2 * 24 * time.Hour),
+			"created_at":      now.Add(-2 * 24 * time.Hour),
+			"is_ai_generated": aiMarked,
+		}
+	}
+	fixtures := database.FixtureMap{
+		"users": {
+			{"user_id": 1, "wallet": "0x01", "name": "Artist", "created_at": now.AddDate(-1, 0, 0)},
+		},
+		"aggregate_user": {
+			{"user_id": 1, "follower_count": 10, "score": 50},
+		},
+		"tracks": {
+			track(500, false), // no AI: kept
+			track(501, true),  // artist marked it: dropped
+			track(502, false), // waiting for review: dropped
+			track(503, false), // confirmed: dropped
+			track(504, false), // flags dismissed: kept
+		},
+		"saves": {},
+	}
+	for _, id := range []int{500, 501, 502, 503, 504} {
+		trendingEngagers(fixtures, id, 1000+id*10, 5, 365, 0)
+	}
+	database.Seed(pool, fixtures)
+	_, err := pool.Exec(ctx, `
+		INSERT INTO track_ai_reviews (track_id, status) VALUES
+			(502, 'pending'), (503, 'confirmed'), (504, 'dismissed')
+	`)
+	require.NoError(t, err)
+
+	job := NewTrendingJob(newTestConfig(), pool)
+	require.NoError(t, job.run(ctx))
+
+	for _, timeRange := range []string{"week", "month"} {
+		rows, err := pool.Query(ctx, `
+			SELECT track_id FROM track_trending_scores
+			WHERE type = 'TRACKS' AND version = 'pnagD' AND time_range = $1
+		`, timeRange)
+		require.NoError(t, err)
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[int32])
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []int32{500, 504}, ids, timeRange)
 	}
 }

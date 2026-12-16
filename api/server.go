@@ -604,6 +604,12 @@ func NewApiServer(config config.Config) *ApiServer {
 		g.Post("/tracks/:trackId/downloads", app.requireAuthMiddleware, app.requireWriteScope, app.postV1TrackDownload)
 		g.Put("/tracks/:trackId", app.requireAuthMiddleware, app.requireWriteScope, app.putV1Track)
 		g.Delete("/tracks/:trackId", app.requireAuthMiddleware, app.requireWriteScope, app.deleteV1Track)
+		g.Post("/tracks/:trackId/ai-flag", app.requireAuthMiddleware, app.requireWriteScope, app.postV1TrackAiFlag)
+		g.Delete("/tracks/:trackId/ai-flag", app.requireAuthMiddleware, app.requireWriteScope, app.deleteV1TrackAiFlag)
+		g.Post("/tracks/:trackId/ai-review/appeal", app.requireAuthMiddleware, app.requireWriteScope, app.postV1TrackAiAppeal)
+		g.Get("/ai-review/queue", app.requireAuthMiddleware, app.requireAiReviewer, app.v1AiReviewQueue)
+		g.Get("/ai-review/stats", app.requireAuthMiddleware, app.requireAiReviewer, app.v1AiReviewStats)
+		g.Post("/ai-review/:trackId", app.requireAuthMiddleware, app.requireWriteScope, app.requireAiReviewer, app.postV1AiReview)
 		g.Get("/fan_club/feed", app.v1FanClubFeed)
 		g.Get("/fan-club/feed", app.v1FanClubFeed)
 
