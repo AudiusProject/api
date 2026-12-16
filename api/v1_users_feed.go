@@ -10,9 +10,10 @@ import (
 
 // TODO: Can we get followee_user_id values into this struct?
 type GetUsersFeedParams struct {
-	Limit  int    `query:"limit" default:"50" validate:"min=1,max=100"`
-	Offset int    `query:"offset" default:"0" validate:"min=0,max=200"`
-	Filter string `query:"filter" default:"all" validate:"oneof=all original repost"`
+	Limit        int    `query:"limit" default:"50" validate:"min=1,max=100"`
+	Offset       int    `query:"offset" default:"0" validate:"min=0,max=200"`
+	Filter       string `query:"filter" default:"all" validate:"oneof=all original repost"`
+	IncludePosts bool   `query:"include_posts" default:"false"`
 }
 
 // todo: feed currently hard coded to go back: 1 YEAR
@@ -174,6 +175,37 @@ func (app *ApiServer) v1UsersFeed(c *fiber.Ctx) error {
 			WHERE @filter in ('all', 'original')
 		)
 
+		UNION ALL
+
+		-- Public top-level posts that followed artists wrote on their own page.
+		-- Only clients that can show them ask for them, since older clients
+		-- fail on an unknown item type.
+		(
+			SELECT
+				'post' as entity_type,
+				c.comment_id as entity_id,
+				c.created_at
+			FROM follow_set fs
+			CROSS JOIN LATERAL (
+				SELECT comment_id, created_at
+				FROM comments
+				WHERE comments.entity_type = 'FanClub'
+					AND comments.entity_id = fs.user_id
+					AND comments.user_id = fs.user_id
+					AND comments.is_delete = false
+					AND comments.is_members_only = false
+					AND comments.created_at < @before
+					AND comments.created_at >= @before - INTERVAL '1 YEAR'
+					AND NOT EXISTS (
+						SELECT 1 FROM comment_threads ct WHERE ct.comment_id = comments.comment_id
+					)
+				ORDER BY created_at DESC
+				LIMIT 20
+				OFFSET 0
+			) c
+			WHERE @includePosts AND @filter in ('all', 'original')
+		)
+
 	)
 	SELECT
 		entity_type,
@@ -195,6 +227,7 @@ func (app *ApiServer) v1UsersFeed(c *fiber.Ctx) error {
 		"filter":           params.Filter, // original, repost
 		"followeeIds":      followeeIds,
 		"authed_wallet":    app.tryGetAuthedWallet(c),
+		"includePosts":     params.IncludePosts,
 	})
 	if err != nil {
 		return err
@@ -217,11 +250,30 @@ func (app *ApiServer) v1UsersFeed(c *fiber.Ctx) error {
 
 	trackIds := []int32{}
 	playlistIds := []int32{}
+	postIds := []int32{}
 	for _, stub := range stubs {
-		if stub.EntityType == "track" {
+		switch stub.EntityType {
+		case "track":
 			trackIds = append(trackIds, stub.EntityId)
-		} else {
+		case "post":
+			postIds = append(postIds, stub.EntityId)
+		default:
 			playlistIds = append(playlistIds, stub.EntityId)
+		}
+	}
+
+	postMap := map[int32]dbv1.FullComment{}
+	if len(postIds) > 0 {
+		posts, err := app.queries.FullComments(c.Context(), dbv1.GetCommentsParams{
+			Ids:             postIds,
+			MyID:            myId,
+			IncludeUnlisted: true,
+		})
+		if err != nil {
+			return err
+		}
+		for _, post := range posts {
+			postMap[int32(post.Id)] = post
 		}
 	}
 
@@ -238,12 +290,18 @@ func (app *ApiServer) v1UsersFeed(c *fiber.Ctx) error {
 	// attach entities and filter out items where entity was not found
 	filteredStubs := []FeedItem{}
 	for _, stub := range stubs {
-		if stub.EntityType == "track" {
+		switch stub.EntityType {
+		case "track":
 			if track, ok := loaded.TrackMap[stub.EntityId]; ok {
 				stub.Item = track
 				filteredStubs = append(filteredStubs, stub)
 			}
-		} else {
+		case "post":
+			if post, ok := postMap[stub.EntityId]; ok {
+				stub.Item = post
+				filteredStubs = append(filteredStubs, stub)
+			}
+		default:
 			if playlist, ok := loaded.PlaylistMap[stub.EntityId]; ok {
 				stub.Item = playlist
 				filteredStubs = append(filteredStubs, stub)

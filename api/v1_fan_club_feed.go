@@ -11,15 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// fanClubFeedMergedSQL returns rows: kind ('text_post' | 'track'), comment_id, track_id, created_at.
-const fanClubFeedMergedSQL = `
-WITH 
-coin AS (
-	SELECT mint, user_id AS owner_id
-	FROM artist_coins
-	WHERE mint = @mint
-),
-
+const fanClubTextPostCTEsSQL = `
 muted_by_karma AS (
 	SELECT muted_user_id
 	FROM muted_users
@@ -102,7 +94,19 @@ eligible_comments AS (
 		)
 		AND low_abuse_score.user_id IS NULL
 		AND deactivated_users.user_id IS NULL
+)
+`
+
+// fanClubFeedMergedSQL returns rows: kind ('text_post' | 'track'), comment_id, track_id, created_at.
+const fanClubFeedMergedSQL = `
+WITH 
+coin AS (
+	SELECT mint, user_id AS owner_id
+	FROM artist_coins
+	WHERE mint = @mint
 ),
+
+` + fanClubTextPostCTEsSQL + `,
 
 eligible_tracks AS (
 	SELECT
@@ -248,6 +252,17 @@ func (app *ApiServer) v1FanClubFeed(c *fiber.Ctx) error {
 		"offset":                     params.Offset,
 	}
 
+	return app.respondWithFanClubFeed(c, fanClubFeedMergedSQL, args, params, myID, revealText)
+}
+
+func (app *ApiServer) respondWithFanClubFeed(
+	c *fiber.Ctx,
+	baseSQL string,
+	args pgx.NamedArgs,
+	params GetCommentsParams,
+	myID int32,
+	revealText bool,
+) error {
 	orderBy := `merged.created_at DESC`
 	switch params.SortMethod {
 	case "timestamp":
@@ -256,7 +271,7 @@ func (app *ApiServer) v1FanClubFeed(c *fiber.Ctx) error {
 		orderBy = `(SELECT COUNT(*) FROM comment_reactions cr WHERE cr.comment_id = merged.comment_id) DESC NULLS LAST, merged.created_at DESC`
 	}
 
-	sql := fanClubFeedMergedSQL + ` ORDER BY ` + orderBy + `
+	sql := baseSQL + ` ORDER BY ` + orderBy + `
 LIMIT @limit
 OFFSET @offset
 `

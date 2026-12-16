@@ -6892,6 +6892,65 @@ paths:
         "500":
           description: Server error
           content: {}
+  /users/{id}/posts:
+    get:
+      tags:
+        - users
+      description:
+        Get the posts an artist has made on their profile, newest first.
+        Members only posts come back without their message unless the
+        requesting user is the artist or holds the artist's coin.
+      operationId: Get User Posts
+      security:
+        - {}
+        - OAuth2:
+            - read
+      parameters:
+        - name: id
+          in: path
+          description: A User ID
+          required: true
+          schema:
+            type: string
+        - name: offset
+          in: query
+          description:
+            The number of items to skip. Useful for pagination (page number
+            * limit)
+          schema:
+            type: integer
+        - name: limit
+          in: query
+          description: The number of items to fetch
+          schema:
+            type: integer
+        - name: sort_method
+          in: query
+          description: The sort method
+          schema:
+            type: string
+            enum:
+              - newest
+              - timestamp
+              - top
+        - name: user_id
+          in: query
+          description: The user ID of the user making the request
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/track_comments_response"
+        "400":
+          description: Bad request
+          content: {}
+        "500":
+          description: Server error
+          content: {}
   /users/{id}/related:
     get:
       tags:
@@ -9861,6 +9920,14 @@ paths:
           description: Include user data with feed items
           schema:
             type: boolean
+        - name: include_posts
+          in: query
+          description:
+            Include public posts that followed artists wrote on their own page,
+            as items of type post
+          schema:
+            type: boolean
+            default: false
         - name: followee_user_id
           in: query
           description: A list of followed users to prioritize in feed generation
@@ -16435,11 +16502,13 @@ components:
       oneOf:
         - $ref: "#/components/schemas/track_feed_item"
         - $ref: "#/components/schemas/playlist_feed_item"
+        - $ref: "#/components/schemas/post_feed_item"
       discriminator:
         propertyName: type
         mapping:
           track: "#/components/schemas/track_feed_item"
           playlist: "#/components/schemas/playlist_feed_item"
+          post: "#/components/schemas/post_feed_item"
     cover_art:
       type: object
       properties:
@@ -17510,6 +17579,16 @@ components:
           description: Per-token-account breakdown of the user's holdings for this coin. Populated by GET /v1/users/{id}/coins; omitted by GET /v1/wallet/{walletId}/coins.
           items:
             $ref: "#/components/schemas/user_coin_account"
+    post_feed_item:
+      required:
+        - item
+        - type
+      type: object
+      properties:
+        type:
+          type: string
+        item:
+          $ref: "#/components/schemas/comment"
     track_feed_item:
       required:
         - item

@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"testing"
+	"time"
 
+	"api.audius.co/database"
 	"api.audius.co/trashid"
 	"github.com/stretchr/testify/assert"
 	"github.com/tidwall/gjson"
@@ -63,4 +65,74 @@ func TestUsersFeed(t *testing.T) {
 	status, _ = testGet(t, app, "/v1/users/"+trashid.MustEncodeHashID(99999)+"/feed?limit=10", &empty)
 	assert.Equal(t, 200, status)
 	assert.Empty(t, empty.Data)
+}
+
+func TestUsersFeed_IncludePosts(t *testing.T) {
+	app := testAppWithFixtures(t)
+	app.skipAuthCheck = true
+
+	recent := time.Now().Add(-30 * time.Minute).UTC().Format("2006-01-02 15:04:05")
+	database.Seed(app.pool.Replicas[0], database.FixtureMap{
+		"comments": []map[string]any{
+			{
+				"comment_id":      9001,
+				"user_id":         1,
+				"entity_id":       1,
+				"entity_type":     "FanClub",
+				"text":            "public post from a followed artist",
+				"is_members_only": false,
+				"is_delete":       false,
+				"created_at":      recent,
+			},
+			{
+				"comment_id":      9002,
+				"user_id":         1,
+				"entity_id":       1,
+				"entity_type":     "FanClub",
+				"text":            "members only post",
+				"is_members_only": true,
+				"is_delete":       false,
+				"created_at":      recent,
+			},
+			{
+				"comment_id":      9003,
+				"user_id":         3,
+				"entity_id":       1,
+				"entity_type":     "FanClub",
+				"text":            "fan post on the artist page",
+				"is_members_only": false,
+				"is_delete":       false,
+				"created_at":      recent,
+			},
+			{
+				"comment_id":      9004,
+				"user_id":         1,
+				"entity_id":       1,
+				"entity_type":     "FanClub",
+				"text":            "deleted post",
+				"is_members_only": false,
+				"is_delete":       true,
+				"created_at":      recent,
+			},
+		},
+	})
+
+	feedURL := "/v1/users/" + trashid.MustEncodeHashID(2) + "/feed?limit=50"
+
+	_, body := testGet(t, app, feedURL)
+	for _, itemType := range gjson.GetBytes(body, "data.#.type").Array() {
+		assert.NotEqual(t, "post", itemType.String(), "posts only come back when asked for")
+	}
+
+	status, body := testGet(t, app, feedURL+"&include_posts=true")
+	assert.Equal(t, 200, status, string(body))
+	postMessages := []string{}
+	for _, item := range gjson.GetBytes(body, `data.#(type=="post")#.item.message`).Array() {
+		postMessages = append(postMessages, item.String())
+	}
+	assert.Equal(t, []string{"public post from a followed artist"}, postMessages)
+	assert.Equal(t, trashid.MustEncodeHashID(1), gjson.GetBytes(body, `data.#(type=="post").item.user_id`).String())
+
+	_, body = testGet(t, app, feedURL+"&include_posts=true&filter=repost")
+	assert.Empty(t, gjson.GetBytes(body, `data.#(type=="post")#`).Array(), "reposts filter has no posts")
 }
