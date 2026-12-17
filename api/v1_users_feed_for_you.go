@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -23,6 +24,25 @@ type GetUsersFeedForYouParams struct {
 // treated as new: their own genre mix is too thin to trust, so the feed
 // leans on signup genres and spreads across genres instead.
 const coldStartPlayThreshold = 10
+
+// forYouEntry is one item of a user's ranked For You pool, kept small so
+// the pool can be cached between pages.
+type forYouEntry struct {
+	IsTrack   bool
+	EntityID  int32
+	CreatedAt time.Time
+}
+
+// forYouCacheTTL bounds how long a ranked pool is reused. Loading more of
+// the feed reads the next slice of the same pool instead of re-running the
+// whole ranking query, and pages stay consistent with each other.
+const forYouCacheTTL = 3 * time.Minute
+
+func forYouCacheKey(params GetUsersFeedForYouParams, userId, scheduledOwnerId int32, authedWallet string) string {
+	return fmt.Sprintf("%d:%d:%s:%d:%s",
+		userId, scheduledOwnerId, strings.ToLower(authedWallet),
+		params.MaxPerArtist, strings.Join(params.Genres, ","))
+}
 
 // v1FeedForYou returns a personalized "For You" feed for the user
 // identified in the path. The response is a heterogenous list of
@@ -141,8 +161,9 @@ const coldStartPlayThreshold = 10
 // (see PRs #805 and #806). The track trending sources use the
 // (type, version, time_range, score) index on track_trending_scores.
 //
-// PAGINATION is offset/limit applied on the diversity-ordered list, so
-// pages are stable as long as the underlying scores haven't shifted.
+// PAGINATION is offset/limit applied on the diversity-ordered list. The
+// list is cached per user for forYouCacheTTL, so later pages are slices of
+// the same list the first page came from.
 //
 // Path:
 //   - id (required): the user being personalized for. Resolved by
@@ -176,6 +197,83 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 	myId := app.getMyId(c)
 	authedWallet := app.tryGetAuthedWallet(c)
 
+	scheduledOwnerId := app.feedScheduledOwnerID(c)
+	cacheKey := forYouCacheKey(params, userId, scheduledOwnerId, authedWallet)
+	ordered, ok := app.forYouCache.Get(cacheKey)
+	if !ok {
+		var err error
+		ordered, err = app.rankForYou(c, params, userId, scheduledOwnerId, authedWallet)
+		if err != nil {
+			return err
+		}
+		app.forYouCache.Set(cacheKey, ordered)
+	}
+
+	start := params.Offset
+	if start > len(ordered) {
+		start = len(ordered)
+	}
+	end := start + params.Limit
+	if end > len(ordered) {
+		end = len(ordered)
+	}
+	page := ordered[start:end]
+
+	trackIds := []int32{}
+	playlistIds := []int32{}
+	for _, r := range page {
+		if r.IsTrack {
+			trackIds = append(trackIds, r.EntityID)
+		} else {
+			playlistIds = append(playlistIds, r.EntityID)
+		}
+	}
+
+	loaded, err := app.queries.Parallel(c.Context(), dbv1.ParallelParams{
+		TrackIds:     trackIds,
+		PlaylistIds:  playlistIds,
+		MyID:         myId,
+		AuthedWallet: authedWallet,
+	})
+	if err != nil {
+		return err
+	}
+
+	type FeedItem struct {
+		EntityType string    `json:"type"`
+		CreatedAt  time.Time `json:"timestamp"`
+		Item       any       `json:"item"`
+	}
+
+	items := make([]FeedItem, 0, len(page))
+	for _, r := range page {
+		if r.IsTrack {
+			if t, ok := loaded.TrackMap[r.EntityID]; ok {
+				items = append(items, FeedItem{
+					EntityType: "track",
+					CreatedAt:  r.CreatedAt,
+					Item:       t,
+				})
+			}
+		} else {
+			if p, ok := loaded.PlaylistMap[r.EntityID]; ok {
+				items = append(items, FeedItem{
+					EntityType: "playlist",
+					CreatedAt:  r.CreatedAt,
+					Item:       p,
+				})
+			}
+		}
+	}
+
+	return c.JSON(fiber.Map{
+		"data": items,
+	})
+}
+
+// rankForYou runs the candidate query, ranking and diversity passes and
+// returns the whole ordered pool, which v1FeedForYou pages through.
+func (app *ApiServer) rankForYou(c *fiber.Ctx, params GetUsersFeedForYouParams, userId, scheduledOwnerId int32, authedWallet string) ([]forYouEntry, error) {
 	// Pull a candidate pool larger than the page size so the diversity
 	// cap and the consecutive-same-artist pass have headroom to reorder.
 	const candidatePoolSize = 300
@@ -788,7 +886,7 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 	`
 
 	rows, err := app.pool.Query(c.Context(), sql, pgx.NamedArgs{
-		"scheduledOwnerId": app.feedScheduledOwnerID(c),
+		"scheduledOwnerId": scheduledOwnerId,
 		"userId":           userId,
 		"poolSize":         candidatePoolSize,
 		"maxPerArtist":     params.MaxPerArtist,
@@ -798,7 +896,7 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 		"coldStartPlays":   coldStartPlayThreshold,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	type ranked struct {
@@ -812,7 +910,7 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 	}
 	pool, err := pgx.CollectRows(rows, pgx.RowToStructByPos[ranked])
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	coldStart := len(pool) > 0 && pool[0].PlayCount < coldStartPlayThreshold
@@ -909,66 +1007,15 @@ func (app *ApiServer) v1FeedForYou(c *fiber.Ctx) error {
 		}
 	}
 
-	start := params.Offset
-	if start > len(ordered) {
-		start = len(ordered)
-	}
-	end := start + params.Limit
-	if end > len(ordered) {
-		end = len(ordered)
-	}
-	page := ordered[start:end]
-
-	trackIds := []int32{}
-	playlistIds := []int32{}
-	for _, r := range page {
-		if r.EntityType == "track" {
-			trackIds = append(trackIds, r.EntityID)
-		} else {
-			playlistIds = append(playlistIds, r.EntityID)
+	entries := make([]forYouEntry, len(ordered))
+	for i, r := range ordered {
+		entries[i] = forYouEntry{
+			IsTrack:   r.EntityType == "track",
+			EntityID:  r.EntityID,
+			CreatedAt: r.CreatedAt,
 		}
 	}
-
-	loaded, err := app.queries.Parallel(c.Context(), dbv1.ParallelParams{
-		TrackIds:     trackIds,
-		PlaylistIds:  playlistIds,
-		MyID:         myId,
-		AuthedWallet: authedWallet,
-	})
-	if err != nil {
-		return err
-	}
-
-	type FeedItem struct {
-		EntityType string    `json:"type"`
-		CreatedAt  time.Time `json:"timestamp"`
-		Item       any       `json:"item"`
-	}
-
-	items := make([]FeedItem, 0, len(page))
-	for _, r := range page {
-		if r.EntityType == "track" {
-			if t, ok := loaded.TrackMap[r.EntityID]; ok {
-				items = append(items, FeedItem{
-					EntityType: "track",
-					CreatedAt:  r.CreatedAt,
-					Item:       t,
-				})
-			}
-		} else {
-			if p, ok := loaded.PlaylistMap[r.EntityID]; ok {
-				items = append(items, FeedItem{
-					EntityType: "playlist",
-					CreatedAt:  r.CreatedAt,
-					Item:       p,
-				})
-			}
-		}
-	}
-
-	return c.JSON(fiber.Map{
-		"data": items,
-	})
+	return entries, nil
 }
 
 // sampledGenres are the music genres the apps offer at upload (minus
