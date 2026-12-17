@@ -10724,6 +10724,7 @@ CREATE TABLE public.track_ai_reviews (
     reviewed_by integer,
     reviewed_at timestamp with time zone,
     appealed_at timestamp with time zone,
+    reviewed_by_email text,
     CONSTRAINT track_ai_reviews_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'confirmed'::text, 'dismissed'::text])))
 );
 
@@ -10733,6 +10734,13 @@ CREATE TABLE public.track_ai_reviews (
 --
 
 COMMENT ON TABLE public.track_ai_reviews IS 'AI review queue. pending: waiting for a reviewer (kept out of trending). confirmed: labeled AI-generated. dismissed: flags overturned. appealed_at: the artist asked for a second look at a confirmed track.';
+
+
+--
+-- Name: COLUMN track_ai_reviews.reviewed_by_email; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON COLUMN public.track_ai_reviews.reviewed_by_email IS 'Staff email of the reviewer when the decision was made in the admin control panel.';
 
 
 --
