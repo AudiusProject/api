@@ -233,16 +233,26 @@ SELECT
   EXISTS (
     SELECT 1 FROM track_ai_flags af
     WHERE af.track_id = t.track_id AND af.user_id = @my_id
-  )::bool AS has_current_user_flagged_ai
+  )::bool AS has_current_user_flagged_ai,
+  vsk.share_key
 
 FROM tracks t
 JOIN aggregate_track using (track_id)
 LEFT JOIN aggregate_plays on play_item_id = t.track_id
 LEFT JOIN track_routes on t.track_id = track_routes.track_id and track_routes.is_current = true
-WHERE (is_unlisted = false OR t.owner_id = @my_id OR @include_unlisted::bool = TRUE
+LEFT JOIN track_share_keys sk on sk.track_id = t.track_id
+LEFT JOIN track_share_keys vsk on vsk.track_id = t.track_id
+  AND (t.owner_id = @viewer_id::int
+    OR vsk.share_key = @share_key::text
     OR EXISTS (SELECT 1 FROM track_collaborators tc
                WHERE tc.track_id = t.track_id
-                 AND tc.collaborator_user_id = @my_id
+                 AND tc.collaborator_user_id = @viewer_id::int
+                 AND tc.status IN ('pending', 'accepted')))
+WHERE (is_unlisted = false OR t.owner_id = @viewer_id::int
+    OR (@include_unlisted::bool = TRUE AND (sk.share_key IS NULL OR sk.share_key = @share_key::text))
+    OR EXISTS (SELECT 1 FROM track_collaborators tc
+               WHERE tc.track_id = t.track_id
+                 AND tc.collaborator_user_id = @viewer_id::int
                  AND tc.status IN ('pending', 'accepted')))
   AND t.track_id = ANY(@ids::int[])
   AND (t.access_authorities IS NULL

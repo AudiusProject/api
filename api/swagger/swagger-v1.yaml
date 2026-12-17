@@ -2426,6 +2426,11 @@ paths:
         Tracks, Playlists, and Users are supported."
       operationId: Resolve
       parameters:
+        - name: share_key
+          in: query
+          description: The share key from a hidden track's link. Needed once the artist has reset the link.
+          schema:
+            type: string
         - name: url
           in: query
           description:
@@ -2540,6 +2545,11 @@ paths:
         - OAuth2:
             - read
       parameters:
+        - name: share_key
+          in: query
+          description: The share key from a hidden track's link. Needed once the artist has reset the link.
+          schema:
+            type: string
         - name: user_id
           in: query
           description: The user ID of the user making the request
@@ -3652,6 +3662,11 @@ paths:
         - OAuth2:
             - read
       parameters:
+        - name: share_key
+          in: query
+          description: The share key from a hidden track's link. Needed once the artist has reset the link.
+          schema:
+            type: string
         - name: track_id
           in: path
           description: A Track ID
@@ -3795,6 +3810,11 @@ paths:
         - OAuth2:
             - read
       parameters:
+        - name: share_key
+          in: query
+          description: The share key from a hidden track's link. Needed once the artist has reset the link.
+          schema:
+            type: string
         - name: track_id
           in: path
           description: A Track ID
@@ -3894,6 +3914,11 @@ paths:
         - OAuth2:
             - read
       parameters:
+        - name: share_key
+          in: query
+          description: The share key from a hidden track's link. Needed once the artist has reset the link.
+          schema:
+            type: string
         - name: track_id
           in: path
           description: A Track ID
@@ -4064,6 +4089,52 @@ paths:
           content: {}
         "403":
           description: Forbidden
+          content: {}
+        "500":
+          description: Server error
+          content: {}
+  /tracks/{track_id}/share-key:
+    post:
+      tags:
+        - tracks
+      description: The artist resets a hidden track's link. Earlier links, and links without a key, stop opening the track while it's hidden.
+      operationId: Reset Track Share Key
+      security:
+        - BearerAuth: []
+        - BasicAuth: []
+        - OAuth2:
+            - write
+      parameters:
+        - name: track_id
+          in: path
+          description: A Track ID
+          required: true
+          schema:
+            type: string
+        - name: user_id
+          in: query
+          description: The user ID of the user making the request
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The new share key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/share_key_response"
+        "400":
+          description: Bad request
+          content: {}
+        "401":
+          description: Unauthorized
+          content: {}
+        "403":
+          description: Forbidden
+          content: {}
+        "404":
+          description: Track not found
           content: {}
         "500":
           description: Server error
@@ -4506,6 +4577,11 @@ paths:
         - OAuth2:
             - read
       parameters:
+        - name: share_key
+          in: query
+          description: The share key from a hidden track's link. Needed once the artist has reset the link.
+          schema:
+            type: string
         - name: track_id
           in: path
           description: A Track ID
@@ -4571,6 +4647,11 @@ paths:
       description: Inspect a track
       operationId: Inspect Track
       parameters:
+        - name: share_key
+          in: query
+          description: The share key from a hidden track's link. Needed once the artist has reset the link.
+          schema:
+            type: string
         - name: track_id
           in: path
           description: A Track ID
@@ -4808,6 +4889,11 @@ paths:
         - OAuth2:
             - read
       parameters:
+        - name: share_key
+          in: query
+          description: The share key from a hidden track's link. Needed once the artist has reset the link.
+          schema:
+            type: string
         - name: track_id
           in: path
           description: A Track ID
@@ -13297,6 +13383,16 @@ components:
       properties:
         appealed:
           type: boolean
+    share_key_response:
+      type: object
+      properties:
+        data:
+          type: object
+          required:
+            - share_key
+          properties:
+            share_key:
+              type: string
     tracks_response:
       required:
         - latest_chain_block
@@ -15839,6 +15935,10 @@ components:
         has_current_user_flagged_ai:
           type: boolean
           description: Whether the current user flagged the track as AI-generated
+        share_key:
+          type: string
+          nullable: true
+          description: The key a hidden track's link needs after the artist resets it. Shown only to the artist, collaborators and requests that sent the key.
         stream_conditions:
           type: object
           description: How to unlock stream access to the track

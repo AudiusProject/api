@@ -2688,6 +2688,14 @@ type TrackRow struct {
 	IsAiGenerated       bool                    `json:"is_ai_generated"`
 }
 
+// Current share key for a hidden track. Written by the api when the artist resets the link. The key is returned only to the owner, collaborators and requests that already carry it.
+type TrackShareKey struct {
+	TrackID   int32              `json:"track_id"`
+	ShareKey  string             `json:"share_key"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
 type TrackTrendingScore struct {
 	TrackID   int32       `json:"track_id"`
 	Type      string      `json:"type"`

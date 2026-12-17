@@ -17,11 +17,18 @@ var resolvePreservedParams = map[string]bool{
 }
 
 // redirectWithPreservedParams redirects to path with app_name, api_key, etc. preserved from the request.
-func (app *ApiServer) redirectWithPreservedParams(c *fiber.Ctx, path string, status int) error {
+func (app *ApiServer) redirectWithPreservedParams(c *fiber.Ctx, path string, status int, extra ...url.Values) error {
 	q := make(url.Values)
 	for k := range resolvePreservedParams {
 		if v := c.Query(k); v != "" {
 			q.Set(k, v)
+		}
+	}
+	for _, e := range extra {
+		for k, vs := range e {
+			for _, v := range vs {
+				q.Set(k, v)
+			}
 		}
 	}
 	if len(q) > 0 {
@@ -70,10 +77,16 @@ func (app *ApiServer) v1Resolve(c *fiber.Ctx) error {
 			return err
 		}
 
-		if isFull {
-			return app.redirectWithPreservedParams(c, "/v1/full/tracks/"+trackId, fiber.StatusFound)
+		// A hidden track's share key can come on the resolve call or on the
+		// link being resolved.
+		shareKey := url.Values{}
+		if key := c.Query("share_key", parsedURL.Query().Get("share_key")); key != "" {
+			shareKey.Set("share_key", key)
 		}
-		return app.redirectWithPreservedParams(c, "/v1/tracks/"+trackId, fiber.StatusFound)
+		if isFull {
+			return app.redirectWithPreservedParams(c, "/v1/full/tracks/"+trackId, fiber.StatusFound, shareKey)
+		}
+		return app.redirectWithPreservedParams(c, "/v1/tracks/"+trackId, fiber.StatusFound, shareKey)
 	}
 
 	// Try to match playlist URL

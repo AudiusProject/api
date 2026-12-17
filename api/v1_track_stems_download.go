@@ -126,14 +126,12 @@ func (app *ApiServer) stemsZipEntries(c *fiber.Ctx, trackId int32, includeParent
 		return "", nil, err
 	}
 
-	tracks, err := app.queries.Tracks(c.Context(), dbv1.TracksParams{
-		GetTracksParams: dbv1.GetTracksParams{
-			MyID:            app.getMyId(c),
-			Ids:             append([]int32{trackId}, stemIds...),
-			AuthedWallet:    app.tryGetAuthedWallet(c),
-			IncludeUnlisted: true,
-		},
-	})
+	tracks, err := app.queries.Tracks(c.Context(), app.trackLinkParams(c, dbv1.GetTracksParams{
+		MyID:            app.getMyId(c),
+		Ids:             append([]int32{trackId}, stemIds...),
+		AuthedWallet:    app.tryGetAuthedWallet(c),
+		IncludeUnlisted: true,
+	}))
 	if err != nil {
 		return "", nil, err
 	}

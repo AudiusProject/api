@@ -61,14 +61,12 @@ func (app *ApiServer) v1Tracks(c *fiber.Ctx) error {
 		ids = append(ids, newIds...)
 	}
 
-	tracks, err := app.queries.Tracks(c.Context(), dbv1.TracksParams{
-		GetTracksParams: dbv1.GetTracksParams{
-			MyID:            int32(myId),
-			Ids:             ids,
-			IncludeUnlisted: true,
-			AuthedWallet:    app.tryGetAuthedWallet(c),
-		},
-	})
+	tracks, err := app.queries.Tracks(c.Context(), app.trackLinkParams(c, dbv1.GetTracksParams{
+		MyID:            int32(myId),
+		Ids:             ids,
+		IncludeUnlisted: true,
+		AuthedWallet:    app.tryGetAuthedWallet(c),
+	}))
 	if err != nil {
 		return err
 	}

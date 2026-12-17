@@ -77,14 +77,12 @@ func (app *ApiServer) v1TrackInspect(c *fiber.Ctx) error {
 	trackId := c.Locals("trackId").(int)
 	original := c.Query("original") == "true"
 
-	tracks, err := app.queries.Tracks(c.Context(), dbv1.TracksParams{
-		GetTracksParams: dbv1.GetTracksParams{
-			MyID:            myId,
-			Ids:             []int32{int32(trackId)},
-			AuthedWallet:    app.tryGetAuthedWallet(c),
-			IncludeUnlisted: true,
-		},
-	})
+	tracks, err := app.queries.Tracks(c.Context(), app.trackLinkParams(c, dbv1.GetTracksParams{
+		MyID:            myId,
+		Ids:             []int32{int32(trackId)},
+		AuthedWallet:    app.tryGetAuthedWallet(c),
+		IncludeUnlisted: true,
+	}))
 	if err != nil {
 		return err
 	}
@@ -109,14 +107,12 @@ func (app *ApiServer) v1TracksInspect(c *fiber.Ctx) error {
 	ids := decodeIdList(c)
 	original := c.Query("original") == "true"
 
-	tracks, err := app.queries.Tracks(c.Context(), dbv1.TracksParams{
-		GetTracksParams: dbv1.GetTracksParams{
-			MyID:            myId,
-			Ids:             ids,
-			AuthedWallet:    app.tryGetAuthedWallet(c),
-			IncludeUnlisted: true,
-		},
-	})
+	tracks, err := app.queries.Tracks(c.Context(), app.trackLinkParams(c, dbv1.GetTracksParams{
+		MyID:            myId,
+		Ids:             ids,
+		AuthedWallet:    app.tryGetAuthedWallet(c),
+		IncludeUnlisted: true,
+	}))
 	if err != nil {
 		return err
 	}

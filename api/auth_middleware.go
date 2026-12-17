@@ -11,6 +11,7 @@ import (
 	"time"
 
 	comms "api.audius.co/api/comms"
+	"api.audius.co/api/dbv1"
 	"api.audius.co/trashid"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -356,6 +357,12 @@ func (app *ApiServer) authMiddleware(c *fiber.Ctx) error {
 	path := c.Path()
 	allowUnauthenticatedViewerId := c.Method() == fiber.MethodGet &&
 		isAdvisoryUserIdPath(path)
+
+	if myId != 0 && !pkceAuthed && allowUnauthenticatedViewerId && !app.isAuthorizedRequest(c.Context(), myId, wallet) {
+		// The response can still be personalized for user_id, but user_id
+		// can't open a hidden track as its artist or collaborator.
+		c.Locals(dbv1.ViewerUnverifiedCtxKey, true)
+	}
 
 	if myId != 0 && !pkceAuthed && !allowUnauthenticatedViewerId && !app.isAuthorizedRequest(c.Context(), myId, wallet) {
 		return fiber.NewError(

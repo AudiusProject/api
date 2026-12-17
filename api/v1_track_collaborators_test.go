@@ -154,16 +154,18 @@ func TestCollaboratorSeesPrivateTrack(t *testing.T) {
 
 	// Collaborator (user 1) sees the private track.
 	rows, err := app.queries.GetTracks(ctx, dbv1.GetTracksParams{
-		Ids:  []int32{700},
-		MyID: int32(1),
+		Ids:      []int32{700},
+		MyID:     int32(1),
+		ViewerID: 1,
 	})
 	assert.NoError(t, err)
 	assert.Len(t, rows, 1, "an invited collaborator should see the private track")
 
 	// A non-collaborator (user 2) does not.
 	rows, err = app.queries.GetTracks(ctx, dbv1.GetTracksParams{
-		Ids:  []int32{700},
-		MyID: int32(2),
+		Ids:      []int32{700},
+		MyID:     int32(2),
+		ViewerID: 2,
 	})
 	assert.NoError(t, err)
 	assert.Len(t, rows, 0, "a non-collaborator must not see the private track")
@@ -173,8 +175,9 @@ func TestCollaboratorSeesPrivateTrack(t *testing.T) {
 		"UPDATE track_collaborators SET status = 'rejected' WHERE track_id = 700 AND collaborator_user_id = 1")
 	assert.NoError(t, err)
 	rows, err = app.queries.GetTracks(ctx, dbv1.GetTracksParams{
-		Ids:  []int32{700},
-		MyID: int32(1),
+		Ids:      []int32{700},
+		MyID:     int32(1),
+		ViewerID: 1,
 	})
 	assert.NoError(t, err)
 	assert.Len(t, rows, 0, "a rejected collaborator must not see the private track")
