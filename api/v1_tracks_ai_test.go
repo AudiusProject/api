@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -19,10 +18,9 @@ import (
 
 // Wallets with signature fixtures (testdata/signatures.go).
 const (
-	aiArtistWallet   = "0x7d273271690538cf855e5b3002a0dd8c154bb060" // user 1
-	aiFan3Wallet     = "0xc3d1d41e6872ffbd15c473d14fc3a9250be5b5e0" // user 3
-	aiFan4Wallet     = "0x4954d18926ba0ed9378938444731be4e622537b2" // user 4
-	aiReviewerWallet = "0x855d28d495ec1b06364bb7a521212753e2190b95" // user 11
+	aiArtistWallet = "0x7d273271690538cf855e5b3002a0dd8c154bb060" // user 1
+	aiFan3Wallet   = "0xc3d1d41e6872ffbd15c473d14fc3a9250be5b5e0" // user 3
+	aiFan4Wallet   = "0x4954d18926ba0ed9378938444731be4e622537b2" // user 4
 )
 
 func aiTestApp(t *testing.T) *ApiServer {
@@ -41,7 +39,6 @@ func aiTestApp(t *testing.T) *ApiServer {
 		{"user_id": 1, "handle": "aiartist", "wallet": aiArtistWallet, "created_at": yearAgo},
 		{"user_id": 3, "handle": "fan3", "wallet": aiFan3Wallet, "created_at": yearAgo},
 		{"user_id": 4, "handle": "fan4", "wallet": aiFan4Wallet, "created_at": yearAgo},
-		{"user_id": 11, "handle": "reviewer", "wallet": aiReviewerWallet, "created_at": yearAgo},
 		{"user_id": 20, "handle": "newfan1", "created_at": time.Now()},
 		{"user_id": 21, "handle": "newfan2", "created_at": time.Now()},
 		{"user_id": 22, "handle": "oldfan", "created_at": yearAgo},
@@ -53,7 +50,6 @@ func aiTestApp(t *testing.T) *ApiServer {
 		{"track_id": 700, "owner_id": 1, "title": "Maybe AI"},
 		{"track_id": 701, "owner_id": 1, "title": "Marked AI", "is_ai_generated": true},
 	})
-	app.config.AiReviewerUserIDs = []int32{11}
 	return app
 }
 
@@ -64,7 +60,7 @@ func aiUserQuery(userId int) string {
 func aiGetTrack(t *testing.T, app *ApiServer, trackId, userId int) dbv1.Track {
 	t.Helper()
 	var resp struct{ Data dbv1.Track }
-	wallets := map[int]string{1: aiArtistWallet, 3: aiFan3Wallet, 4: aiFan4Wallet, 11: aiReviewerWallet}
+	wallets := map[int]string{1: aiArtistWallet, 3: aiFan3Wallet, 4: aiFan4Wallet}
 	status, body := testGetWithWallet(t, app, fmt.Sprintf("/v1/full/tracks/%s%s", trashid.MustEncodeHashID(trackId), aiUserQuery(userId)), wallets[userId], &resp)
 	require.Equal(t, 200, status, string(body))
 	return resp.Data
@@ -123,36 +119,8 @@ func TestTrackAiFlagsAndReview(t *testing.T) {
 	pending := aiGetTrack(t, app, 700, 3)
 	assert.False(t, pending.IsAiLabeled, "pending tracks are not labeled yet")
 
-	// Only reviewers see the queue.
-	status, _ = testGetWithWallet(t, app, "/v1/ai-review/queue"+aiUserQuery(3), aiFan3Wallet)
-	assert.Equal(t, 403, status)
-	var queue struct {
-		Data []struct {
-			Track            dbv1.Track `json:"track"`
-			Status           string     `json:"status"`
-			FlagCount        int        `json:"flag_count"`
-			CountedFlagCount int        `json:"counted_flag_count"`
-			IsSecondLook     bool       `json:"is_second_look"`
-		}
-	}
-	status, body = testGetWithWallet(t, app, "/v1/ai-review/queue"+aiUserQuery(11), aiReviewerWallet, &queue)
-	require.Equal(t, 200, status, string(body))
-	require.Len(t, queue.Data, 1)
-	assert.Equal(t, track, queue.Data[0].Track.ID)
-	assert.Equal(t, 6, queue.Data[0].FlagCount)
-	assert.Equal(t, 3, queue.Data[0].CountedFlagCount)
-	assert.False(t, queue.Data[0].IsSecondLook)
-
-	reviewPath := "/v1/ai-review/" + track + aiUserQuery(11)
-	confirm, _ := json.Marshal(map[string]string{"decision": "confirm"})
-	dismiss, _ := json.Marshal(map[string]string{"decision": "dismiss"})
-
-	// Non-reviewers can't decide.
-	status, _ = testPostWithWallet(t, app, "/v1/ai-review/"+track+aiUserQuery(3), aiFan3Wallet, confirm, nil)
-	assert.Equal(t, 403, status)
-
-	status, body = testPostWithWallet(t, app, reviewPath, aiReviewerWallet, confirm, nil)
-	require.Equal(t, 200, status, string(body))
+	// A reviewer confirms in the admin control panel, which writes the review directly.
+	aiDecide(t, app, 700, "confirmed")
 	confirmed := aiGetTrack(t, app, 700, 3)
 	assert.True(t, confirmed.IsAiLabeled)
 	assert.False(t, confirmed.IsAiGenerated, "a confirmed flag is not the artist's own mark")
@@ -166,19 +134,11 @@ func TestTrackAiFlagsAndReview(t *testing.T) {
 	status, _ = testPostWithWallet(t, app, appealPath+aiUserQuery(1), aiArtistWallet, nil, nil)
 	assert.Equal(t, 400, status)
 
-	status, _ = testGetWithWallet(t, app, "/v1/ai-review/queue"+aiUserQuery(11), aiReviewerWallet, &queue)
-	require.Equal(t, 200, status)
-	require.Len(t, queue.Data, 1)
-	assert.True(t, queue.Data[0].IsSecondLook)
-	assert.True(t, queue.Data[0].Track.IsAiLabeled, "the label stays until a reviewer overturns it")
+	assert.True(t, aiGetTrack(t, app, 700, 3).IsAiLabeled, "the label stays until a reviewer overturns it")
 
-	// Dismissing overturns the label and empties the queue.
-	status, _ = testPostWithWallet(t, app, reviewPath, aiReviewerWallet, dismiss, nil)
-	require.Equal(t, 200, status)
+	// Dismissing overturns the label.
+	aiDecide(t, app, 700, "dismissed")
 	assert.False(t, aiGetTrack(t, app, 700, 3).IsAiLabeled)
-	status, _ = testGetWithWallet(t, app, "/v1/ai-review/queue"+aiUserQuery(11), aiReviewerWallet, &queue)
-	require.Equal(t, 200, status)
-	assert.Empty(t, queue.Data)
 
 	// Old flags don't re-queue a dismissed track.
 	status, _ = testPostWithWallet(t, app, flagPath+aiUserQuery(4), aiFan4Wallet, nil, nil)
@@ -189,23 +149,15 @@ func TestTrackAiFlagsAndReview(t *testing.T) {
 	req := httptestDelete(t, app, flagPath+aiUserQuery(3), aiFan3Wallet)
 	assert.Equal(t, 200, req)
 	assert.False(t, aiGetTrack(t, app, 700, 3).HasCurrentUserFlaggedAi)
+}
 
-	// Weekly numbers for the reviewer.
-	var stats struct {
-		Data []struct {
-			Flags     int `json:"flags"`
-			Queued    int `json:"queued"`
-			Confirmed int `json:"confirmed"`
-			Dismissed int `json:"dismissed"`
-		}
-	}
-	status, body = testGetWithWallet(t, app, "/v1/ai-review/stats"+aiUserQuery(11), aiReviewerWallet, &stats)
-	require.Equal(t, 200, status, string(body))
-	require.Len(t, stats.Data, 12)
-	assert.Equal(t, 5, stats.Data[0].Flags)
-	assert.Equal(t, 1, stats.Data[0].Queued)
-	assert.Equal(t, 0, stats.Data[0].Confirmed)
-	assert.Equal(t, 1, stats.Data[0].Dismissed)
+func aiDecide(t *testing.T, app *ApiServer, trackId int, status string) {
+	t.Helper()
+	_, err := app.writePool.Exec(context.Background(), `
+		UPDATE track_ai_reviews
+		SET status = $2, reviewed_by_email = 'reviewer@audius.co', reviewed_at = now()
+		WHERE track_id = $1`, trackId, status)
+	require.NoError(t, err)
 }
 
 func httptestDelete(t *testing.T, app *ApiServer, path, wallet string) int {
