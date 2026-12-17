@@ -12,6 +12,7 @@ import (
 
 func TestV1NotificationsPlaylistUpdates(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 	userID := int32(4001)
 	playlistID := int32(4001)
 	playlist2ID := int32(4002)

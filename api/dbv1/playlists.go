@@ -94,6 +94,9 @@ func (q *Queries) PlaylistsKeyed(ctx context.Context, arg PlaylistsParams) (map[
 		var tracks = make([]Track, 0, len(playlist.PlaylistContents.TrackIDs))
 		for _, t := range playlist.PlaylistContents.TrackIDs {
 			if track, ok := loaded.TrackMap[int32(t.Track)]; ok {
+				if !CanSeeTrackInPlaylist(track, playlist.PlaylistOwnerID, arg.MyID.(int32)) {
+					continue
+				}
 				tracks = append(tracks, track)
 			}
 		}
@@ -101,6 +104,10 @@ func (q *Queries) PlaylistsKeyed(ctx context.Context, arg PlaylistsParams) (map[
 		// slightly change playlist_contents
 		playlistContents := []PlaylistContentsItem{}
 		for _, item := range playlist.PlaylistContents.TrackIDs {
+			if track, ok := loaded.TrackMap[int32(item.Track)]; ok &&
+				!CanSeeTrackInPlaylist(track, playlist.PlaylistOwnerID, arg.MyID.(int32)) {
+				continue
+			}
 			trackId, _ := trashid.EncodeHashId(int(item.Track))
 			playlistContents = append(playlistContents, PlaylistContentsItem{
 				Time:         item.Time,
@@ -164,4 +171,24 @@ func (q *Queries) Playlists(ctx context.Context, arg PlaylistsParams) ([]Playlis
 	}
 
 	return list, nil
+}
+
+// CanSeeTrackInPlaylist reports whether a track in a playlist may be shown to
+// the viewer. A hidden track shows only when the playlist's owner made it (or
+// collaborated on it), or when the viewer owns it. Someone else's hidden track
+// added to a public playlist stays out, so the playlist can't spread its link.
+func CanSeeTrackInPlaylist(track Track, playlistOwnerID int32, myID int32) bool {
+	if !track.IsUnlisted {
+		return true
+	}
+	ownerID := track.GetTracksRow.UserID
+	if ownerID == playlistOwnerID || (myID != 0 && ownerID == myID) {
+		return true
+	}
+	for _, collaborator := range track.Collaborators {
+		if collaborator.UserID == playlistOwnerID {
+			return true
+		}
+	}
+	return false
 }

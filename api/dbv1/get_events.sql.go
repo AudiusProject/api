@@ -41,9 +41,17 @@ WHERE
   AND ($4::text = '' OR e.event_type = $4::event_type)
   AND ($5::boolean IS NULL OR e.is_deleted = $5)
   AND (e.entity_type != 'track' OR (t.track_id IS NOT NULL AND t.is_delete = false))
+  -- Listings don't reveal hidden tracks. A caller that already names the
+  -- track (the track page's contest section) or owns it still gets the event.
+  AND (
+    e.entity_type != 'track'
+    OR t.is_unlisted = false
+    OR $1::int[] != '{}'
+    OR t.owner_id = $6::int
+  )
 ORDER BY e.created_at DESC, e.event_id ASC
-LIMIT $7
-OFFSET $6
+LIMIT $8
+OFFSET $7
 `
 
 type GetEventsParams struct {
@@ -52,6 +60,7 @@ type GetEventsParams struct {
 	EntityType    string  `json:"entity_type"`
 	EventType     string  `json:"event_type"`
 	FilterDeleted bool    `json:"filter_deleted"`
+	MyID          int32   `json:"my_id"`
 	OffsetVal     int32   `json:"offset_val"`
 	LimitVal      int32   `json:"limit_val"`
 }
@@ -77,6 +86,7 @@ func (q *Queries) GetEvents(ctx context.Context, arg GetEventsParams) ([]GetEven
 		arg.EntityType,
 		arg.EventType,
 		arg.FilterDeleted,
+		arg.MyID,
 		arg.OffsetVal,
 		arg.LimitVal,
 	)

@@ -184,6 +184,8 @@ SELECT
       JOIN tracks parent_track ON parent_track_id = parent_track.track_id AND child_track_id = t.track_id
       LEFT JOIN reposts ON repost_type = 'track' AND repost_item_id = t.track_id AND reposts.user_id = parent_track.owner_id AND reposts.is_delete = false
       LEFT JOIN saves ON save_type = 'track' AND save_item_id = t.track_id AND saves.user_id = parent_track.owner_id AND saves.is_delete = false
+      -- Don't reveal a hidden parent through a public remix.
+      WHERE parent_track.is_unlisted = false OR parent_track.owner_id = @my_id
       LIMIT 10
     ) r
   )::jsonb as remix_of,

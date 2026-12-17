@@ -30,6 +30,15 @@ func (app *ApiServer) v1PlaylistTracks(c *fiber.Ctx) error {
 		"p.playlist_id = @playlistId",
 		"t.is_delete = false",
 		"t.is_current = true",
+		// Someone else's hidden track in a public playlist stays out, so the
+		// playlist can't spread its link. Matches dbv1.CanSeeTrackInPlaylist.
+		`(t.is_unlisted = false
+			OR t.owner_id = p.playlist_owner_id
+			OR (@myId::int != 0 AND t.owner_id = @myId::int)
+			OR EXISTS (SELECT 1 FROM track_collaborators tc
+				WHERE tc.track_id = t.track_id
+				AND tc.collaborator_user_id = p.playlist_owner_id
+				AND tc.status = 'accepted'))`,
 	}
 	if excludeGated {
 		filters = append(filters, "t.is_stream_gated != true")
@@ -47,6 +56,7 @@ func (app *ApiServer) v1PlaylistTracks(c *fiber.Ctx) error {
 
 	rows, err := app.pool.Query(c.Context(), sql, pgx.NamedArgs{
 		"playlistId": playlistId,
+		"myId":       myId,
 	})
 	if err != nil {
 		return err

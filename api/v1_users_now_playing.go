@@ -18,6 +18,9 @@ func (app *ApiServer) v1UsersNowPlaying(c *fiber.Ctx) error {
         FROM plays
         JOIN tracks ON plays.play_item_id = tracks.track_id
         WHERE plays.user_id = @userId
+          AND tracks.is_current = true
+          -- Hidden tracks only show to the listener themselves.
+          AND (tracks.is_unlisted = false OR @myId = @userId)
         ORDER BY plays.created_at DESC
         LIMIT 1
     `
@@ -31,6 +34,7 @@ func (app *ApiServer) v1UsersNowPlaying(c *fiber.Ctx) error {
 
 	rows, err := app.pool.Query(c.Context(), sql, pgx.NamedArgs{
 		"userId": app.getUserId(c),
+		"myId":   app.getMyId(c),
 	})
 	if err != nil {
 		return err

@@ -32,6 +32,9 @@ func (app *ApiServer) v1UserTracksRemixed(c *fiber.Ctx) error {
 		FROM remixes
 		JOIN tracks ON tracks.track_id = remixes.parent_track_id
 		WHERE tracks.owner_id = @userId
+			AND tracks.is_current = true
+			AND tracks.is_delete = false
+			AND (tracks.is_unlisted = false OR @myId = @userId)
 		GROUP BY remixes.parent_track_id, tracks.title
 		ORDER BY remix_count desc
 		LIMIT @limit
@@ -40,6 +43,7 @@ func (app *ApiServer) v1UserTracksRemixed(c *fiber.Ctx) error {
 
 	args := pgx.NamedArgs{
 		"userId": userId,
+		"myId":   app.getMyId(c),
 		"limit":  params.Limit,
 		"offset": params.Offset,
 	}

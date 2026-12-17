@@ -132,7 +132,20 @@ func (q *Queries) FullCommentsKeyed(ctx context.Context, arg GetCommentsParams) 
 	LEFT JOIN comment_threads USING (comment_id)
 	WHERE comments.comment_id = ANY(@ids::int[])
 	AND (
-		(comments.entity_type = 'Track' AND (@include_unlisted = true OR COALESCE(tracks.is_unlisted, false) = false))
+		(comments.entity_type = 'Track' AND (
+			@include_unlisted = true
+			OR COALESCE(tracks.is_unlisted, false) = false
+			-- On a hidden track, only its owner and people already in its
+			-- comments can load a comment by id.
+			OR (@my_id > 0 AND tracks.owner_id = @my_id)
+			OR (@my_id > 0 AND EXISTS (
+				SELECT 1 FROM comments mine
+				WHERE mine.entity_type = 'Track'
+				AND mine.entity_id = comments.entity_id
+				AND mine.user_id = @my_id
+				AND mine.is_delete = false
+			))
+		))
 		OR comments.entity_type = 'FanClub'
 		OR (comments.entity_type = 'Event' AND COALESCE(events.is_deleted, false) = false)
 	)

@@ -27,6 +27,14 @@ WHERE
   AND (@event_type::text = '' OR e.event_type = @event_type::event_type)
   AND (@filter_deleted::boolean IS NULL OR e.is_deleted = @filter_deleted)
   AND (e.entity_type != 'track' OR (t.track_id IS NOT NULL AND t.is_delete = false))
+  -- Listings don't reveal hidden tracks. A caller that already names the
+  -- track (the track page's contest section) or owns it still gets the event.
+  AND (
+    e.entity_type != 'track'
+    OR t.is_unlisted = false
+    OR @entity_ids::int[] != '{}'
+    OR t.owner_id = @my_id::int
+  )
 ORDER BY e.created_at DESC, e.event_id ASC
 LIMIT @limit_val
 OFFSET @offset_val;

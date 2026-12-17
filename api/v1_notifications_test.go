@@ -13,6 +13,7 @@ import (
 
 func TestV1Notifications(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 
 	fixtures := database.FixtureMap{
 		"notification": []map[string]any{
@@ -76,6 +77,7 @@ func TestV1Notifications(t *testing.T) {
 
 func TestV1Notifications_LimitZeroReturnsUnreadOnly(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 
 	fixtures := database.FixtureMap{
 		"notification": []map[string]any{
@@ -106,6 +108,7 @@ func TestV1Notifications_LimitZeroReturnsUnreadOnly(t *testing.T) {
 
 func TestV1Notifications_ReturnsMultiRecipientRows(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 
 	fixtures := database.FixtureMap{
 		"notification": []map[string]any{
@@ -154,6 +157,7 @@ func TestV1Notifications_ReturnsMultiRecipientRows(t *testing.T) {
 
 func TestV1Notifications_LimitZeroDedupesSingleAndMultiRecipientGroups(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 
 	fixtures := database.FixtureMap{
 		"notification": []map[string]any{
@@ -191,6 +195,7 @@ func TestV1Notifications_LimitZeroDedupesSingleAndMultiRecipientGroups(t *testin
 
 func TestV1Notifications_LimitZeroCapsUnreadCount(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 
 	notifs := make([]map[string]any, 0, notificationUnreadPollLimit+1)
 	for i := range notificationUnreadPollLimit + 1 {
@@ -220,6 +225,7 @@ func TestV1Notifications_LimitZeroCapsUnreadCount(t *testing.T) {
 
 func TestV1Notifications_NotDeletedTrack(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 
 	fixtures := database.FixtureMap{
 		"tracks": []map[string]any{
@@ -273,6 +279,7 @@ func TestV1Notifications_NotDeletedTrack(t *testing.T) {
 
 func TestV1Notifications_DeletedTrack(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 
 	fixtures := database.FixtureMap{
 		"tracks": []map[string]any{
@@ -325,6 +332,7 @@ func TestV1Notifications_DeletedTrack(t *testing.T) {
 
 func TestV1Notifications_DeletedPlaylist(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 
 	fixtures := database.FixtureMap{
 		"playlists": []map[string]any{
@@ -377,6 +385,7 @@ func TestV1Notifications_DeletedPlaylist(t *testing.T) {
 
 func TestV1Notifications_Comment(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 
 	fixtures := database.FixtureMap{
 		"notification": []map[string]any{
@@ -405,6 +414,7 @@ func TestV1Notifications_Comment(t *testing.T) {
 
 func TestV1Notifications_DeactivatedUser(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 
 	fixtures := database.FixtureMap{
 		"users": []map[string]any{
@@ -461,6 +471,7 @@ func TestV1Notifications_DeactivatedUser(t *testing.T) {
 
 func TestV1Notifications_LowScore(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 
 	fixtures := database.FixtureMap{
 		"users": []map[string]any{
@@ -527,6 +538,7 @@ func TestV1Notifications_LowScore(t *testing.T) {
 
 func TestV1Notifications_LowScoreManagerRequest(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 
 	const recipientUserID = 1
 	const lowScoreGrantorUserID = 67576
@@ -590,6 +602,7 @@ func TestV1Notifications_LowScoreManagerRequest(t *testing.T) {
 
 func TestV1Notifications_UnlistedTrack(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 
 	fixtures := database.FixtureMap{
 		"users": []map[string]any{
@@ -644,6 +657,7 @@ func TestV1Notifications_UnlistedTrack(t *testing.T) {
 
 func TestV1Notifications_PrivatePlaylist(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 
 	fixtures := database.FixtureMap{
 		"playlists": []map[string]any{
@@ -686,6 +700,7 @@ func TestV1Notifications_PrivatePlaylist(t *testing.T) {
 
 func TestV1Notifications_AnnouncementRequiresUserIdInUserIds(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 
 	fixtures := database.FixtureMap{
 		"notification": []map[string]any{
@@ -731,6 +746,7 @@ func TestV1Notifications_AnnouncementRequiresUserIdInUserIds(t *testing.T) {
 
 func TestV1Notifications_TrackCollaboratorInviteIncludesCurrentStatus(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 	ctx := context.Background()
 
 	const trackID = 700
@@ -790,6 +806,7 @@ func TestV1Notifications_TrackCollaboratorInviteIncludesCurrentStatus(t *testing
 //     right bucket based on the sibling `type` discriminator
 func TestV1Notifications_RelatedEntities(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 
 	const recipient = 1
 	// Five followers, but the per-group cap should drop us to
@@ -893,6 +910,7 @@ func TestV1Notifications_RelatedEntities(t *testing.T) {
 
 func TestV1Notifications_UnreadIgnoresOnlyHiddenNotifications(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 	database.Seed(app.pool.Replicas[0], database.FixtureMap{
 		"tracks": []map[string]any{{"track_id": 123, "owner_id": 10, "is_delete": true}},
 		"notification": []map[string]any{{
@@ -913,6 +931,7 @@ func TestV1Notifications_UnreadIgnoresOnlyHiddenNotifications(t *testing.T) {
 
 func TestV1Notifications_OptInTypesHiddenUnlessRequested(t *testing.T) {
 	app := emptyTestApp(t)
+	app.skipAuthCheck = true // auth itself is covered by TestV1NotificationsRequireAuth
 
 	fixtures := database.FixtureMap{
 		"notification": []map[string]any{
@@ -955,4 +974,32 @@ func TestV1Notifications_OptInTypesHiddenUnlessRequested(t *testing.T) {
 		"data.notifications.0.type": "weekly_artist_recap",
 		"data.unread_count":         2,
 	})
+}
+
+// Notifications name the user's hidden tracks, so only the user (or their
+// manager) can read them.
+func TestV1NotificationsRequireAuth(t *testing.T) {
+	app := emptyTestApp(t)
+
+	database.Seed(app.pool.Replicas[0], database.FixtureMap{
+		"users": []map[string]any{
+			{"user_id": 1, "handle": "owner", "wallet": "0x7d273271690538cf855e5b3002a0dd8c154bb060"},
+			{"user_id": 2, "handle": "someoneelse", "wallet": "0xc3d1d41e6872ffbd15c473d14fc3a9250be5b5e0"},
+		},
+	})
+
+	paths := []string{
+		"/v1/notifications/" + trashid.MustEncodeHashID(1) + "?limit=0",
+		"/v1/notifications/" + trashid.MustEncodeHashID(1) + "/playlist_updates",
+	}
+	for _, path := range paths {
+		status, _ := testGet(t, app, path)
+		assert.Equal(t, 403, status, "no signature: "+path)
+
+		status, _ = testGetWithWallet(t, app, path, "0xc3d1d41e6872ffbd15c473d14fc3a9250be5b5e0")
+		assert.Equal(t, 403, status, "another user's wallet: "+path)
+
+		status, body := testGetWithWallet(t, app, path, "0x7d273271690538cf855e5b3002a0dd8c154bb060")
+		assert.Equal(t, 200, status, "owner's wallet: "+path+" "+string(body))
+	}
 }
