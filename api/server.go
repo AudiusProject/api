@@ -360,7 +360,12 @@ func NewApiServer(config config.Config) *ApiServer {
 		EnableStackTrace: true,
 	}))
 
-	app.Use(cors.New())
+	// Signed-in web requests carry signature headers, so every call needs a
+	// CORS preflight. Let browsers cache the preflight (Chrome caps this at
+	// 2 hours) instead of paying an extra round trip on each request.
+	app.Use(cors.New(cors.Config{
+		MaxAge: 86400,
+	}))
 	app.Use(RequestTimer())
 	app.Use(requestid.New(requestid.Config{
 		Next:       nil,
