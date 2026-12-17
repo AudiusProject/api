@@ -311,7 +311,12 @@ func TestMcp_AuthorizeRejectsBadRequests(t *testing.T) {
 		assert.Empty(t, res.Header.Get("Location"))
 	}
 	// A tampered client_id fails the seal check.
-	tampered := clientID[:len(clientID)-2] + "AA"
+	mid := len(clientID) / 2
+	swapped := byte('A')
+	if clientID[mid] == swapped {
+		swapped = 'B'
+	}
+	tampered := clientID[:mid] + string(swapped) + clientID[mid+1:]
 	res, _ := mcpDo(t, app, httptest.NewRequest("GET", with("client_id", tampered), nil))
 	assert.Equal(t, 400, res.StatusCode)
 
