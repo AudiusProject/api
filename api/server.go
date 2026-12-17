@@ -761,8 +761,10 @@ func NewApiServer(config config.Config) *ApiServer {
 		g.Get("/metrics/aggregates/routes/trailing/:time_range", app.v1MetricsRoutesTrailing)
 
 		// Notifications
-		g.Get("/notifications/:userId", app.requireUserIdMiddleware, app.v1Notifications)
-		g.Get("/notifications/:userId/playlist_updates", app.requireUserIdMiddleware, app.v1NotificationsPlaylistUpdates)
+		// A user's notifications name their hidden tracks, so only that user
+		// (or their manager) can read them.
+		g.Get("/notifications/:userId", app.requireUserIdMiddleware, app.requireAuthForUserId, app.v1Notifications)
+		g.Get("/notifications/:userId/playlist_updates", app.requireUserIdMiddleware, app.requireAuthForUserId, app.v1NotificationsPlaylistUpdates)
 		g.Get("/notifications/campaigns/:campaignId/opens", app.v1NotificationCampaignPushOpenMetrics)
 
 		// Protocol dashboard

@@ -35,6 +35,8 @@ func (app *ApiServer) v1UsersFavorites(c *fiber.Ctx) error {
 	JOIN tracks t ON t.track_id = saves.save_item_id
 		AND t.is_current = true
 		AND t.is_delete = false
+		-- A hidden track shows only to its owner or to the user whose list this is.
+		AND (t.is_unlisted = false OR t.owner_id = @myId OR @myId = @userId)
 	JOIN users u ON u.user_id = t.owner_id
 		AND u.is_current = true
 		AND u.is_deactivated = false
@@ -49,6 +51,7 @@ func (app *ApiServer) v1UsersFavorites(c *fiber.Ctx) error {
 
 	rows, err := app.pool.Query(c.Context(), sql, pgx.NamedArgs{
 		"userId": app.getUserId(c),
+		"myId":   app.getMyId(c),
 		"limit":  params.Limit,
 		"offset": params.Offset,
 	})

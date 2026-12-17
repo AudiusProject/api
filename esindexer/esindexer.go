@@ -107,7 +107,7 @@ func (indexer *EsIndexer) reindexCollection(collection string) error {
 	if err != nil {
 		return err
 	}
-	if err := indexer.indexSql(bulk, next, cc.sql); err != nil {
+	if _, err := indexer.indexSql(bulk, next, cc.sql); err != nil {
 		return err
 	}
 	// Close flushes, so every doc is in before the alias moves
@@ -127,7 +127,7 @@ func (indexer *EsIndexer) reindexCollection(collection string) error {
 	// rows edited while the new index was being built went to the old one
 	if cc.updatedAtColumn != "" {
 		sql := fmt.Sprintf("%s AND %s >= '%s'", cc.sql, cc.updatedAtColumn, startedAt.UTC().Format(time.RFC3339))
-		if err := indexer.indexSql(indexer.bulk, cc.indexName, sql); err != nil {
+		if _, err := indexer.indexSql(indexer.bulk, cc.indexName, sql); err != nil {
 			return err
 		}
 	}
@@ -254,18 +254,54 @@ func (indexer *EsIndexer) indexIds(collection string, ids ...int64) error {
 
 	slog.Info("index", "collection", collection, "ids", ids)
 
-	return indexer.indexSql(indexer.bulk, cc.indexName, sql)
+	indexed, err := indexer.indexSql(indexer.bulk, cc.indexName, sql)
+	if err != nil {
+		return err
+	}
+
+	// A track or playlist that no longer matches the index query (hidden,
+	// made private, deleted) keeps its old document unless we remove it.
+	if collection == "tracks" || collection == "playlists" {
+		for _, id := range ids {
+			if indexed[int(id)] {
+				continue
+			}
+			indexer.deleteDoc(cc.indexName, int(id))
+		}
+	}
+	return nil
+}
+
+// deleteDoc removes one document. A document that was never indexed is fine.
+func (indexer *EsIndexer) deleteDoc(indexName string, id int) {
+	err := indexer.bulk.Add(context.Background(), esutil.BulkIndexerItem{
+		Action:     "delete",
+		Index:      indexName,
+		DocumentID: fmt.Sprintf("%d", id),
+		OnFailure: func(ctx context.Context, item esutil.BulkIndexerItem, res esutil.BulkIndexerResponseItem, err error) {
+			if err != nil {
+				log.Printf("ERROR: %s", err)
+			} else if res.Status != 404 {
+				log.Printf("ERROR: %s: %s", res.Error.Type, res.Error.Reason)
+			}
+		},
+	})
+	if err != nil {
+		fmt.Println("es delete error:", err)
+	}
 }
 
 // runs a query + indexes documents
 // assumes query returns (id, json_doc) tuples
-func (indexer *EsIndexer) indexSql(bulk esutil.BulkIndexer, indexName, sql string) error {
+// returns the ids the query returned
+func (indexer *EsIndexer) indexSql(bulk esutil.BulkIndexer, indexName, sql string) (map[int]bool, error) {
 
 	ctx := context.Background()
+	indexed := map[int]bool{}
 
 	rows, err := indexer.pool.Query(ctx, sql)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -276,6 +312,7 @@ func (indexer *EsIndexer) indexSql(bulk esutil.BulkIndexer, indexName, sql strin
 			fmt.Println("row scan error:", err)
 			continue
 		}
+		indexed[id] = true
 
 		err = bulk.Add(ctx, esutil.BulkIndexerItem{
 			Action:     "index",
@@ -298,7 +335,10 @@ func (indexer *EsIndexer) indexSql(bulk esutil.BulkIndexer, indexName, sql strin
 		}
 	}
 
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return indexed, nil
 }
 
 // this uses painless to 'patch' a `socials` doc to add / remove an entity ID from a list of ids.

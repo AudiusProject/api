@@ -45,6 +45,7 @@ func (app *ApiServer) v1Events(c *fiber.Ctx) error {
 		LimitVal:      int32(params.Limit),
 		OffsetVal:     int32(params.Offset),
 		FilterDeleted: !params.FilterDeleted,
+		MyID:          app.getMyId(c),
 	})
 	if err != nil {
 		return err
