@@ -710,6 +710,16 @@ type AggregateDailyAppNameMetric struct {
 	UpdatedAt       time.Time   `json:"updated_at"`
 }
 
+// Plays per track per UTC day per listener city, excluding the track owner's own plays and plays with no city. Filled by jobs.CityPlaysJob.
+type AggregateDailyCityPlay struct {
+	PlayItemID int32       `json:"play_item_id"`
+	Day        pgtype.Date `json:"day"`
+	Country    string      `json:"country"`
+	Region     string      `json:"region"`
+	City       string      `json:"city"`
+	Count      int32       `json:"count"`
+}
+
 type AggregateDailyTotalUsersMetric struct {
 	ID            int32       `json:"id"`
 	Count         int32       `json:"count"`
@@ -1103,6 +1113,8 @@ type Chat struct {
 	LastMessageAt          time.Time   `json:"last_message_at"`
 	LastMessage            pgtype.Text `json:"last_message"`
 	LastMessageIsPlaintext pgtype.Bool `json:"last_message_is_plaintext"`
+	// True for group DMs (created with more than two members). Group chats never grant 1:1 messaging rights and never receive blasts.
+	IsGroup bool `json:"is_group"`
 }
 
 type ChatBan struct {
@@ -2521,6 +2533,23 @@ type TagTrackUser struct {
 	OwnerID int32       `json:"owner_id"`
 }
 
+// Listener reports that a track is AI-generated, one per account per track. Only flags from established accounts count toward review.
+type TrackAiFlag struct {
+	TrackID   int32              `json:"track_id"`
+	UserID    int32              `json:"user_id"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+// AI review queue. pending: waiting for a reviewer (kept out of trending). confirmed: labeled AI-generated. dismissed: flags overturned. appealed_at: the artist asked for a second look at a confirmed track.
+type TrackAiReview struct {
+	TrackID    int32              `json:"track_id"`
+	Status     string             `json:"status"`
+	QueuedAt   pgtype.Timestamptz `json:"queued_at"`
+	ReviewedBy pgtype.Int4        `json:"reviewed_by"`
+	ReviewedAt pgtype.Timestamptz `json:"reviewed_at"`
+	AppealedAt pgtype.Timestamptz `json:"appealed_at"`
+}
+
 // Collaborator credits on a track. Owner invites via track metadata (status=pending); the collaborator accepts/declines on-chain (accepted/rejected). Indexed by ETL (go-openaudio).
 type TrackCollaborator struct {
 	TrackID            int32       `json:"track_id"`
@@ -2656,6 +2685,7 @@ type TrackRow struct {
 	TerritoryCodes      []string                `json:"territory_codes"`
 	AccessAuthorities   []string                `json:"access_authorities"`
 	FeedbackRequestedAt *time.Time              `json:"feedback_requested_at"`
+	IsAiGenerated       bool                    `json:"is_ai_generated"`
 }
 
 type TrackTrendingScore struct {

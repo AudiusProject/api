@@ -2619,6 +2619,139 @@ paths:
         "500":
           description: Server error
           content: {}
+  /ai-review/queue:
+    get:
+      tags:
+        - tracks
+      description: Tracks waiting for an AI review, oldest first. Only AI reviewers can call this.
+      operationId: Get AI Review Queue
+      security:
+        - BearerAuth: []
+        - BasicAuth: []
+        - OAuth2:
+            - read
+      parameters:
+        - name: user_id
+          in: query
+          description: The user ID of the user making the request
+          required: true
+          schema:
+            type: string
+        - name: offset
+          in: query
+          description: The number of items to skip
+          schema:
+            type: integer
+        - name: limit
+          in: query
+          description: The number of items to fetch
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ai_review_queue_response"
+        "400":
+          description: Bad request
+          content: {}
+        "401":
+          description: Unauthorized
+          content: {}
+        "403":
+          description: Forbidden
+          content: {}
+        "500":
+          description: Server error
+          content: {}
+  /ai-review/stats:
+    get:
+      tags:
+        - tracks
+      description: AI flags, queued tracks and review decisions per week for the last 12 weeks, newest first. Only AI reviewers can call this.
+      operationId: Get AI Review Stats
+      security:
+        - BearerAuth: []
+        - BasicAuth: []
+        - OAuth2:
+            - read
+      parameters:
+        - name: user_id
+          in: query
+          description: The user ID of the user making the request
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ai_review_stats_response"
+        "400":
+          description: Bad request
+          content: {}
+        "401":
+          description: Unauthorized
+          content: {}
+        "403":
+          description: Forbidden
+          content: {}
+        "500":
+          description: Server error
+          content: {}
+  /ai-review/{track_id}:
+    post:
+      tags:
+        - tracks
+      description: Confirm or dismiss a track in the AI review queue. Confirm labels it AI-generated; dismiss overturns the flags. Only AI reviewers can call this.
+      operationId: Review Track AI Flags
+      security:
+        - BearerAuth: []
+        - BasicAuth: []
+        - OAuth2:
+            - write
+      parameters:
+        - name: track_id
+          in: path
+          description: A Track ID
+          required: true
+          schema:
+            type: string
+        - name: user_id
+          in: query
+          description: The user ID of the user making the request
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ai_review_request"
+      responses:
+        "200":
+          description: Review saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ai_review_response"
+        "400":
+          description: Bad request
+          content: {}
+        "401":
+          description: Unauthorized
+          content: {}
+        "403":
+          description: Forbidden
+          content: {}
+        "500":
+          description: Server error
+          content: {}
   /tracks/download_counts:
     get:
       tags:
@@ -3936,6 +4069,134 @@ paths:
                 $ref: "#/components/schemas/track_comments_response"
         "400":
           description: Bad request
+          content: {}
+        "500":
+          description: Server error
+          content: {}
+  /tracks/{track_id}/ai-flag:
+    post:
+      tags:
+        - tracks
+      description: Flag a track as AI-generated. One flag per account; flags from accounts less than 30 days old are kept but don't count toward review. You can't flag your own track.
+      operationId: Flag Track As AI
+      security:
+        - BearerAuth: []
+        - BasicAuth: []
+        - OAuth2:
+            - write
+      parameters:
+        - name: track_id
+          in: path
+          description: A Track ID
+          required: true
+          schema:
+            type: string
+        - name: user_id
+          in: query
+          description: The user ID of the user making the request
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Track flagged
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ai_flag_response"
+        "400":
+          description: Bad request
+          content: {}
+        "401":
+          description: Unauthorized
+          content: {}
+        "403":
+          description: Forbidden
+          content: {}
+        "500":
+          description: Server error
+          content: {}
+    delete:
+      tags:
+        - tracks
+      description: Take back the current user's AI flag on a track
+      operationId: Unflag Track As AI
+      security:
+        - BearerAuth: []
+        - BasicAuth: []
+        - OAuth2:
+            - write
+      parameters:
+        - name: track_id
+          in: path
+          description: A Track ID
+          required: true
+          schema:
+            type: string
+        - name: user_id
+          in: query
+          description: The user ID of the user making the request
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Flag removed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ai_flag_response"
+        "400":
+          description: Bad request
+          content: {}
+        "401":
+          description: Unauthorized
+          content: {}
+        "403":
+          description: Forbidden
+          content: {}
+        "500":
+          description: Server error
+          content: {}
+  /tracks/{track_id}/ai-review/appeal:
+    post:
+      tags:
+        - tracks
+      description: The artist asks for a second look at a track a reviewer confirmed as AI-generated
+      operationId: Appeal Track AI Review
+      security:
+        - BearerAuth: []
+        - BasicAuth: []
+        - OAuth2:
+            - write
+      parameters:
+        - name: track_id
+          in: path
+          description: A Track ID
+          required: true
+          schema:
+            type: string
+        - name: user_id
+          in: query
+          description: The user ID of the user making the request
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Second look requested
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ai_appeal_response"
+        "400":
+          description: Bad request
+          content: {}
+        "401":
+          description: Unauthorized
+          content: {}
+        "403":
+          description: Forbidden
           content: {}
         "500":
           description: Server error
@@ -11663,6 +11924,10 @@ components:
           type: boolean
           nullable: true
           description: Whether the artist is asking listeners for feedback on the track
+        is_ai_generated:
+          type: boolean
+          nullable: true
+          description: Whether the artist says the track was made with AI. AI-generated tracks are labeled and kept out of trending.
         allowed_api_keys:
           type: array
           nullable: true
@@ -11905,6 +12170,10 @@ components:
           type: boolean
           nullable: true
           description: Whether the artist is asking listeners for feedback on the track
+        is_ai_generated:
+          type: boolean
+          nullable: true
+          description: Whether the artist says the track was made with AI. AI-generated tracks are labeled and kept out of trending.
         allowed_api_keys:
           type: array
           nullable: true
@@ -13147,6 +13416,110 @@ components:
       properties:
         data:
           type: string
+    ai_flag_response:
+      type: object
+      required:
+        - flagged
+      properties:
+        flagged:
+          type: boolean
+    ai_appeal_response:
+      type: object
+      required:
+        - appealed
+      properties:
+        appealed:
+          type: boolean
+    ai_review_request:
+      type: object
+      required:
+        - decision
+      properties:
+        decision:
+          type: string
+          enum:
+            - confirm
+            - dismiss
+    ai_review_response:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - confirmed
+            - dismissed
+    ai_review_queue_item:
+      type: object
+      required:
+        - track
+        - status
+        - queued_at
+        - flag_count
+        - counted_flag_count
+        - is_second_look
+        - artist_marked
+      properties:
+        track:
+          $ref: "#/components/schemas/track"
+        status:
+          type: string
+          enum:
+            - pending
+            - confirmed
+        queued_at:
+          type: string
+        appealed_at:
+          type: string
+          nullable: true
+        reviewed_at:
+          type: string
+          nullable: true
+        flag_count:
+          type: integer
+          description: All flags on the track
+        counted_flag_count:
+          type: integer
+          description: Flags from established accounts, which count toward review
+        is_second_look:
+          type: boolean
+          description: The artist asked for a second look at a confirmed track
+        artist_marked:
+          type: boolean
+    ai_review_queue_response:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ai_review_queue_item"
+    ai_review_week:
+      type: object
+      required:
+        - week_start
+        - flags
+        - queued
+        - confirmed
+        - dismissed
+      properties:
+        week_start:
+          type: string
+        flags:
+          type: integer
+        queued:
+          type: integer
+        confirmed:
+          type: integer
+        dismissed:
+          type: integer
+    ai_review_stats_response:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ai_review_week"
     tracks_response:
       required:
         - latest_chain_block
@@ -15680,6 +16053,15 @@ components:
           type: string
           nullable: true
           description: When the artist asked for feedback, or null when they are not asking
+        is_ai_generated:
+          type: boolean
+          description: Whether the artist marked the track as AI-generated
+        is_ai_labeled:
+          type: boolean
+          description: Whether the track shows the AI-generated label, because the artist marked it or a reviewer confirmed listener flags
+        has_current_user_flagged_ai:
+          type: boolean
+          description: Whether the current user flagged the track as AI-generated
         stream_conditions:
           type: object
           description: How to unlock stream access to the track

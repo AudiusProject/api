@@ -134,6 +134,7 @@ type CreateTrackRequest struct {
 	IsStreamGated                *bool                      `json:"is_stream_gated,omitempty"`
 	AccessAuthorities            *[]string                  `json:"access_authorities,omitempty"`
 	FeedbackRequested            *bool                      `json:"feedback_requested,omitempty"`
+	IsAiGenerated                *bool                      `json:"is_ai_generated,omitempty"`
 	IsDownloadGated              *bool                      `json:"is_download_gated,omitempty"`
 	AiAttributionUserId          *trashid.HashId            `json:"ai_attribution_user_id,omitempty" validate:"omitempty,min=0"`
 	AllowedApiKeys               *[]string                  `json:"allowed_api_keys,omitempty"`
@@ -178,6 +179,7 @@ type UpdateTrackRequest struct {
 	IsStreamGated                *bool                      `json:"is_stream_gated,omitempty"`
 	AccessAuthorities            *[]string                  `json:"access_authorities,omitempty"`
 	FeedbackRequested            *bool                      `json:"feedback_requested,omitempty"`
+	IsAiGenerated                *bool                      `json:"is_ai_generated,omitempty"`
 	IsDownloadGated              *bool                      `json:"is_download_gated,omitempty"`
 	AiAttributionUserId          *trashid.HashId            `json:"ai_attribution_user_id,omitempty" validate:"omitempty,min=0"`
 	AllowedApiKeys               *[]string                  `json:"allowed_api_keys,omitempty"`

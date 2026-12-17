@@ -222,7 +222,16 @@ SELECT
   is_owned_by_user,
   t.access_authorities,
   t.feedback_requested_at,
-  (t.feedback_requested_at IS NOT NULL)::bool AS feedback_requested
+  (t.feedback_requested_at IS NOT NULL)::bool AS feedback_requested,
+  t.is_ai_generated,
+  (t.is_ai_generated OR EXISTS (
+    SELECT 1 FROM track_ai_reviews air
+    WHERE air.track_id = t.track_id AND air.status = 'confirmed'
+  ))::bool AS is_ai_labeled,
+  EXISTS (
+    SELECT 1 FROM track_ai_flags af
+    WHERE af.track_id = t.track_id AND af.user_id = @my_id
+  )::bool AS has_current_user_flagged_ai
 
 FROM tracks t
 JOIN aggregate_track using (track_id)
