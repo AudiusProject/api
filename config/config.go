@@ -94,10 +94,6 @@ type Config struct {
 	// and ended groups. Defaults to the Audius account in prod; zero elsewhere
 	// unless featuredAudienceUserId is set.
 	FeaturedAudienceUserID int32
-	// AiReviewerUserIDs are the accounts that can confirm or dismiss tracks
-	// in the AI review queue (api/v1_tracks_ai.go). Set with aiReviewerUserIds
-	// (comma-separated numeric user ids). Empty means nobody can review.
-	AiReviewerUserIDs []int32
 
 	// PlayRoutingHosts, when non-empty, are tried first when resolving a track
 	// stream URL. Plays are recorded by whichever node serves the audio, never
@@ -408,17 +404,6 @@ func init() {
 			log.Fatalf("Invalid featuredAudienceUserId: %s", err)
 		}
 		Cfg.FeaturedAudienceUserID = int32(parsed)
-	}
-
-	if v := os.Getenv("aiReviewerUserIds"); v != "" {
-		Cfg.AiReviewerUserIDs = nil
-		for _, part := range strings.Split(v, ",") {
-			parsed, err := strconv.ParseInt(strings.TrimSpace(part), 10, 32)
-			if err != nil {
-				log.Fatalf("Invalid aiReviewerUserIds: %s", err)
-			}
-			Cfg.AiReviewerUserIDs = append(Cfg.AiReviewerUserIDs, int32(parsed))
-		}
 	}
 
 	// Indexer cutover bounds (see the struct fields).

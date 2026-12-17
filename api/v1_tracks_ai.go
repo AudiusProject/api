@@ -1,12 +1,9 @@
 package api
 
 import (
-	"slices"
 	"time"
 
-	"api.audius.co/api/dbv1"
 	"api.audius.co/botfilter"
-	"api.audius.co/trashid"
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5"
 	"go.uber.org/zap"
@@ -28,7 +25,9 @@ import (
 // A dismissed track goes back into the queue only when aiFlagReviewThreshold
 // new counted flags arrive after the dismissal. The artist can ask for a
 // second look at a confirmed track; it shows in the queue again until a
-// reviewer decides.
+// reviewer decides. Reviewers work in the admin control panel
+// (AudiusProject/admin-control-panel), which reads and writes track_ai_reviews
+// directly.
 const aiFlagReviewThreshold = 3
 
 // queueTrackForAiReviewSQL inserts a pending review once the track has enough
@@ -143,199 +142,4 @@ func (app *ApiServer) postV1TrackAiAppeal(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusBadRequest, "this track has no AI review to appeal, or a second look is already pending")
 	}
 	return c.JSON(fiber.Map{"appealed": true})
-}
-
-func (app *ApiServer) requireAiReviewer(c *fiber.Ctx) error {
-	myId := app.getMyId(c)
-	if myId == 0 || !slices.Contains(app.config.AiReviewerUserIDs, myId) {
-		return fiber.NewError(fiber.StatusForbidden, "only AI reviewers can do this")
-	}
-	return c.Next()
-}
-
-type aiReviewQueueItem struct {
-	Track        dbv1.Track `json:"track"`
-	Status       string     `json:"status"`
-	QueuedAt     time.Time  `json:"queued_at"`
-	AppealedAt   *time.Time `json:"appealed_at"`
-	ReviewedAt   *time.Time `json:"reviewed_at"`
-	FlagCount    int64      `json:"flag_count"`
-	IsSecondLook bool       `json:"is_second_look"`
-	ArtistMarked bool       `json:"artist_marked"`
-	CountedFlags int64      `json:"counted_flag_count"`
-}
-
-type GetAiReviewQueueParams struct {
-	Limit  int `query:"limit" default:"50" validate:"min=1,max=100"`
-	Offset int `query:"offset" default:"0" validate:"min=0"`
-}
-
-// v1AiReviewQueue lists tracks waiting for a reviewer, oldest first: new
-// pending reviews and confirmed tracks whose artist asked for a second look.
-func (app *ApiServer) v1AiReviewQueue(c *fiber.Ctx) error {
-	var params GetAiReviewQueueParams
-	if err := app.ParseAndValidateQueryParams(c, &params); err != nil {
-		return err
-	}
-	args := botfilter.Args(time.Now(), time.Now())
-	args["limit"] = params.Limit
-	args["offset"] = params.Offset
-	rows, err := app.pool.Query(c.Context(), `
-		SELECT
-			r.track_id, r.status, r.queued_at, r.appealed_at, r.reviewed_at,
-			(r.status = 'confirmed') AS is_second_look,
-			(SELECT COUNT(*) FROM track_ai_flags f WHERE f.track_id = r.track_id) AS flag_count,
-			(SELECT COUNT(*)
-			   FROM track_ai_flags f
-			   JOIN users u ON u.user_id = f.user_id AND u.is_current = true
-			   LEFT JOIN aggregate_user au ON au.user_id = f.user_id
-			  WHERE f.track_id = r.track_id
-			    AND u.created_at < @botfilterEstablishedBefore::timestamp
-			    AND u.is_deactivated = false
-			    AND COALESCE(au.score, 0) >= 0) AS counted_flag_count
-		FROM track_ai_reviews r
-		JOIN tracks t ON t.track_id = r.track_id AND t.is_current = true AND t.is_delete = false
-		WHERE r.status = 'pending'
-		   OR (r.status = 'confirmed' AND r.appealed_at IS NOT NULL AND r.appealed_at > r.reviewed_at)
-		ORDER BY COALESCE(r.appealed_at, r.queued_at), r.track_id
-		LIMIT @limit OFFSET @offset
-	`, args)
-	if err != nil {
-		return err
-	}
-	type queueRow struct {
-		TrackID          int32
-		Status           string
-		QueuedAt         time.Time
-		AppealedAt       *time.Time
-		ReviewedAt       *time.Time
-		IsSecondLook     bool
-		FlagCount        int64
-		CountedFlagCount int64
-	}
-	queue, err := pgx.CollectRows(rows, pgx.RowToStructByPos[queueRow])
-	if err != nil {
-		return err
-	}
-
-	ids := make([]int32, len(queue))
-	for i, q := range queue {
-		ids[i] = q.TrackID
-	}
-	tracks, err := app.queries.Tracks(c.Context(), dbv1.TracksParams{
-		GetTracksParams: dbv1.GetTracksParams{
-			Ids:             ids,
-			MyID:            app.getMyId(c),
-			IncludeUnlisted: true,
-			AuthedWallet:    app.tryGetAuthedWallet(c),
-		},
-	})
-	if err != nil {
-		return err
-	}
-	byId := make(map[int32]dbv1.Track, len(tracks))
-	for _, t := range tracks {
-		byId[t.TrackID] = t
-	}
-
-	items := make([]aiReviewQueueItem, 0, len(queue))
-	for _, q := range queue {
-		t, ok := byId[q.TrackID]
-		if !ok {
-			continue
-		}
-		items = append(items, aiReviewQueueItem{
-			Track:        t,
-			Status:       q.Status,
-			QueuedAt:     q.QueuedAt,
-			AppealedAt:   q.AppealedAt,
-			ReviewedAt:   q.ReviewedAt,
-			FlagCount:    q.FlagCount,
-			CountedFlags: q.CountedFlagCount,
-			IsSecondLook: q.IsSecondLook,
-			ArtistMarked: t.IsAiGenerated,
-		})
-	}
-	return c.JSON(fiber.Map{"data": items})
-}
-
-type postAiReviewBody struct {
-	Decision string `json:"decision" validate:"required,oneof=confirm dismiss"`
-}
-
-// postV1AiReview records a reviewer's decision on a queued track. Confirm
-// labels it AI-generated; dismiss overturns the flags (and, on a second look,
-// removes the label).
-func (app *ApiServer) postV1AiReview(c *fiber.Ctx) error {
-	if app.writePool == nil {
-		return fiber.NewError(fiber.StatusServiceUnavailable, "writes not available")
-	}
-	trackId, err := trashid.DecodeHashId(c.Params("trackId"))
-	if err != nil || trackId == 0 {
-		return fiber.NewError(fiber.StatusBadRequest, "invalid trackId")
-	}
-	var body postAiReviewBody
-	if err := app.ParseAndValidateBody(c, &body); err != nil {
-		return err
-	}
-	status := "confirmed"
-	if body.Decision == "dismiss" {
-		status = "dismissed"
-	}
-	tag, err := app.writePool.Exec(c.Context(), `
-		UPDATE track_ai_reviews
-		SET status = $2, reviewed_by = $3, reviewed_at = now()
-		WHERE track_id = $1
-	`, trackId, status, app.getMyId(c))
-	if err != nil {
-		app.logger.Error("postV1AiReview: update failed", zap.Error(err))
-		return fiber.NewError(fiber.StatusInternalServerError, "failed to save review")
-	}
-	if tag.RowsAffected() == 0 {
-		return fiber.NewError(fiber.StatusNotFound, "track is not in the AI review queue")
-	}
-	return c.JSON(fiber.Map{"status": status})
-}
-
-type aiReviewWeek struct {
-	WeekStart time.Time `json:"week_start"`
-	Flags     int64     `json:"flags"`
-	Queued    int64     `json:"queued"`
-	Confirmed int64     `json:"confirmed"`
-	Dismissed int64     `json:"dismissed"`
-}
-
-// v1AiReviewStats counts flags, newly queued tracks and decisions per week
-// (weeks start Monday 00:00 UTC) for the last 12 weeks. Decisions are counted
-// by the week of the latest decision on each track.
-func (app *ApiServer) v1AiReviewStats(c *fiber.Ctx) error {
-	rows, err := app.pool.Query(c.Context(), `
-		WITH weeks AS (
-			SELECT generate_series(
-				date_trunc('week', now() AT TIME ZONE 'UTC') - interval '11 weeks',
-				date_trunc('week', now() AT TIME ZONE 'UTC'),
-				interval '1 week'
-			) AS week_start
-		)
-		SELECT
-			w.week_start,
-			(SELECT COUNT(*) FROM track_ai_flags f
-			  WHERE date_trunc('week', f.created_at AT TIME ZONE 'UTC') = w.week_start),
-			(SELECT COUNT(*) FROM track_ai_reviews r
-			  WHERE date_trunc('week', r.queued_at AT TIME ZONE 'UTC') = w.week_start),
-			(SELECT COUNT(*) FROM track_ai_reviews r
-			  WHERE r.status = 'confirmed' AND date_trunc('week', r.reviewed_at AT TIME ZONE 'UTC') = w.week_start),
-			(SELECT COUNT(*) FROM track_ai_reviews r
-			  WHERE r.status = 'dismissed' AND date_trunc('week', r.reviewed_at AT TIME ZONE 'UTC') = w.week_start)
-		FROM weeks w
-		ORDER BY w.week_start DESC
-	`)
-	if err != nil {
-		return err
-	}
-	weeks, err := pgx.CollectRows(rows, pgx.RowToStructByPos[aiReviewWeek])
-	if err != nil {
-		return err
-	}
-	return c.JSON(fiber.Map{"data": weeks})
 }
