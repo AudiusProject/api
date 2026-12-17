@@ -317,13 +317,21 @@ func (app *ApiServer) rankForYou(c *fiber.Ctx, params GetUsersFeedForYouParams, 
 	-- Bounded the same way as the affinity play sub-select: a heavy
 	-- listener can have hundreds of thousands of play rows, so scan only
 	-- the most recent slice before applying the 14-day window.
+	--
+	-- Every play sub-select orders by the hour first so Postgres can walk
+	-- ix_plays_user_hour backwards and stop after the LIMIT. plays has no
+	-- (user_id, created_at) index, so ORDER BY created_at alone makes the
+	-- planner either sort the user's whole history or walk the global
+	-- created_at index until it finds enough of this user's plays, which
+	-- for a listener who has gone quiet means millions of rows. The hour
+	-- is a prefix of created_at's order, so the rows returned are the same.
 	my_recent_plays AS (
 		SELECT track_id, MAX(created_at) AS last_played_at
 		FROM (
 			SELECT play_item_id AS track_id, created_at
 			FROM plays
 			WHERE user_id = @userId
-			ORDER BY created_at DESC
+			ORDER BY date_trunc('hour', created_at) DESC, created_at DESC
 			LIMIT 2000
 		) p
 		WHERE created_at >= NOW() - INTERVAL '14 days'
@@ -344,7 +352,7 @@ func (app *ApiServer) rankForYou(c *fiber.Ctx, params GetUsersFeedForYouParams, 
 			SELECT play_item_id AS track_id
 			FROM plays
 			WHERE user_id = @userId
-			ORDER BY created_at DESC
+			ORDER BY date_trunc('hour', created_at) DESC, created_at DESC
 			LIMIT 1000
 		) p
 		JOIN tracks t ON t.track_id = p.track_id
@@ -395,7 +403,7 @@ func (app *ApiServer) rankForYou(c *fiber.Ctx, params GetUsersFeedForYouParams, 
 			FROM (
 				SELECT play_item_id AS track_id FROM plays
 				WHERE user_id = @userId
-				ORDER BY created_at DESC
+				ORDER BY date_trunc('hour', created_at) DESC, created_at DESC
 				LIMIT 500
 			) p
 			JOIN tracks t ON t.track_id = p.track_id
