@@ -12,6 +12,12 @@ type TracksParams struct {
 	GetTracksParams
 }
 
+// ViewerUnverifiedCtxKey is set on the request context when ?user_id was not
+// proven, as on advisory routes like /tracks/<id>. MyID still personalizes
+// the response, but it can't open a hidden track whose link was reset or see
+// its share key.
+const ViewerUnverifiedCtxKey = "viewerUnverified"
+
 // IncludeID3TagsCtxKey is the request-context key used to opt in to ID3 tag
 // query params on generated stream/preview URLs. The id3 middleware sets it
 // from the `?id3=true` query param.
@@ -47,6 +53,9 @@ type Track struct {
 }
 
 func (q *Queries) TracksKeyed(ctx context.Context, arg TracksParams) (map[int32]Track, error) {
+	if unverified, _ := ctx.Value(ViewerUnverifiedCtxKey).(bool); !unverified && arg.ViewerID == 0 {
+		arg.ViewerID, _ = arg.MyID.(int32)
+	}
 	rawTracks, err := q.GetTracks(ctx, arg.GetTracksParams)
 	if err != nil {
 		return nil, err

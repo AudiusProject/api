@@ -10714,6 +10714,25 @@ COMMENT ON TABLE public.track_ai_flags IS 'Listener reports that a track is AI-g
 
 
 --
+-- Name: track_share_keys; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.track_share_keys (
+    track_id integer NOT NULL,
+    share_key text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: TABLE track_share_keys; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.track_share_keys IS 'Current share key for a hidden track. Written by the api when the artist resets the link. The key is returned only to the owner, collaborators and requests that already carry it.';
+
+
+--
 -- Name: track_ai_reviews; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -13129,6 +13148,14 @@ ALTER TABLE ONLY public.supporter_rank_ups
 
 ALTER TABLE ONLY public.track_ai_flags
     ADD CONSTRAINT track_ai_flags_pkey PRIMARY KEY (track_id, user_id);
+
+
+--
+-- Name: track_share_keys track_share_keys_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.track_share_keys
+    ADD CONSTRAINT track_share_keys_pkey PRIMARY KEY (track_id);
 
 
 --

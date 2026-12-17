@@ -624,6 +624,7 @@ func NewApiServer(config config.Config) *ApiServer {
 		g.Post("/tracks/:trackId/ai-flag", app.requireAuthMiddleware, app.requireWriteScope, app.postV1TrackAiFlag)
 		g.Delete("/tracks/:trackId/ai-flag", app.requireAuthMiddleware, app.requireWriteScope, app.deleteV1TrackAiFlag)
 		g.Post("/tracks/:trackId/ai-review/appeal", app.requireAuthMiddleware, app.requireWriteScope, app.postV1TrackAiAppeal)
+		g.Post("/tracks/:trackId/share-key", app.requireAuthMiddleware, app.requireWriteScope, app.postV1TrackShareKey)
 		g.Get("/fan_club/feed", app.v1FanClubFeed)
 		g.Get("/fan-club/feed", app.v1FanClubFeed)
 

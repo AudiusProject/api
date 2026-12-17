@@ -244,26 +244,38 @@ SELECT
   EXISTS (
     SELECT 1 FROM track_ai_flags af
     WHERE af.track_id = t.track_id AND af.user_id = $1
-  )::bool AS has_current_user_flagged_ai
+  )::bool AS has_current_user_flagged_ai,
+  vsk.share_key
 
 FROM tracks t
 JOIN aggregate_track using (track_id)
 LEFT JOIN aggregate_plays on play_item_id = t.track_id
 LEFT JOIN track_routes on t.track_id = track_routes.track_id and track_routes.is_current = true
-WHERE (is_unlisted = false OR t.owner_id = $1 OR $2::bool = TRUE
+LEFT JOIN track_share_keys sk on sk.track_id = t.track_id
+LEFT JOIN track_share_keys vsk on vsk.track_id = t.track_id
+  AND (t.owner_id = $2::int
+    OR vsk.share_key = $3::text
     OR EXISTS (SELECT 1 FROM track_collaborators tc
                WHERE tc.track_id = t.track_id
-                 AND tc.collaborator_user_id = $1
+                 AND tc.collaborator_user_id = $2::int
                  AND tc.status IN ('pending', 'accepted')))
-  AND t.track_id = ANY($3::int[])
+WHERE (is_unlisted = false OR t.owner_id = $2::int
+    OR ($4::bool = TRUE AND (sk.share_key IS NULL OR sk.share_key = $3::text))
+    OR EXISTS (SELECT 1 FROM track_collaborators tc
+               WHERE tc.track_id = t.track_id
+                 AND tc.collaborator_user_id = $2::int
+                 AND tc.status IN ('pending', 'accepted')))
+  AND t.track_id = ANY($5::int[])
   AND (t.access_authorities IS NULL
-    OR (COALESCE($4, '') <> ''
-        AND EXISTS (SELECT 1 FROM unnest(t.access_authorities) aa WHERE lower(aa) = lower($4))))
+    OR (COALESCE($6, '') <> ''
+        AND EXISTS (SELECT 1 FROM unnest(t.access_authorities) aa WHERE lower(aa) = lower($6))))
 ORDER BY t.track_id
 `
 
 type GetTracksParams struct {
 	MyID            interface{} `json:"my_id"`
+	ViewerID        int32       `json:"viewer_id"`
+	ShareKey        string      `json:"share_key"`
 	IncludeUnlisted bool        `json:"include_unlisted"`
 	Ids             []int32     `json:"ids"`
 	AuthedWallet    interface{} `json:"authed_wallet"`
@@ -349,6 +361,7 @@ type GetTracksRow struct {
 	IsAiGenerated                      bool            `json:"is_ai_generated"`
 	IsAiLabeled                        bool            `json:"is_ai_labeled"`
 	HasCurrentUserFlaggedAi            bool            `json:"has_current_user_flagged_ai"`
+	ShareKey                           pgtype.Text     `json:"share_key"`
 }
 
 // MATERIALIZED forces this CTE to compute once per call. Without it the
@@ -358,6 +371,8 @@ type GetTracksRow struct {
 func (q *Queries) GetTracks(ctx context.Context, arg GetTracksParams) ([]GetTracksRow, error) {
 	rows, err := q.db.Query(ctx, getTracks,
 		arg.MyID,
+		arg.ViewerID,
+		arg.ShareKey,
 		arg.IncludeUnlisted,
 		arg.Ids,
 		arg.AuthedWallet,
@@ -449,6 +464,7 @@ func (q *Queries) GetTracks(ctx context.Context, arg GetTracksParams) ([]GetTrac
 			&i.IsAiGenerated,
 			&i.IsAiLabeled,
 			&i.HasCurrentUserFlaggedAi,
+			&i.ShareKey,
 		); err != nil {
 			return nil, err
 		}

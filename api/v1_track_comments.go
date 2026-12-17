@@ -9,6 +9,14 @@ func (app *ApiServer) v1TrackComments(c *fiber.Ctx) error {
 	myId := app.getMyId(c)
 	trackId := c.Locals("trackId")
 
+	open, err := app.canOpenTrackLink(c.Context(), int32(trackId.(int)), myId, c.Query("share_key"))
+	if err != nil {
+		return err
+	}
+	if !open {
+		return fiber.NewError(fiber.StatusNotFound, "track not found")
+	}
+
 	sql := `
 	WITH 
 	track AS (
