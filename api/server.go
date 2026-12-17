@@ -181,6 +181,16 @@ func NewApiServer(config config.Config) *ApiServer {
 		panic(err)
 	}
 
+	// Caches each user's ranked For You pool so loading more of the feed
+	// reads the next slice instead of re-running the ranking query.
+	forYouCache, err := otter.MustBuilder[string, []forYouEntry](5_000).
+		WithTTL(forYouCacheTTL).
+		CollectStats().
+		Build()
+	if err != nil {
+		panic(err)
+	}
+
 	// Caches the normalized popular-genre slice returned by /v1/genres/popular,
 	// which otherwise runs a GROUP BY genre scan over the tracks table on every
 	// request. Keyed by (limit, offset, startTime bucket); the result is an
@@ -311,6 +321,7 @@ func NewApiServer(config config.Config) *ApiServer {
 		relatedUsersCache:       &relatedUsersCache,
 		suggestedFollowsCache:   &suggestedFollowsCache,
 		weeklyRotationCache:     &weeklyRotationCache,
+		forYouCache:             &forYouCache,
 		genresPopularCache:      &genresPopularCache,
 		sitemapXMLCache:         &sitemapXMLCache,
 		requestValidator:        requestValidator,
@@ -905,6 +916,7 @@ type ApiServer struct {
 	relatedUsersCache       *otter.Cache[string, []int32]
 	suggestedFollowsCache   *otter.Cache[string, []int32]
 	weeklyRotationCache     *otter.Cache[string, []int32]
+	forYouCache             *otter.Cache[string, []forYouEntry]
 	genresPopularCache      *otter.Cache[string, []PopularGenre]
 	sitemapXMLCache         *otter.Cache[string, sitemapXMLCacheEntry]
 	requestValidator        *RequestValidator

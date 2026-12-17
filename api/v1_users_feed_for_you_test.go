@@ -688,3 +688,48 @@ func TestV1FeedForYou_FollowedRepostsSource(t *testing.T) {
 	assert.NotContains(t, ids, int32(602))
 	assert.NotContains(t, ids, int32(603))
 }
+
+// TestV1FeedForYou_PagesReuseTheRankedPool asserts that once a user's
+// pool is ranked, later requests page through that same pool instead of
+// re-running the ranking query, until the cache entry goes away.
+func TestV1FeedForYou_PagesReuseTheRankedPool(t *testing.T) {
+	app := emptyTestApp(t)
+	app.skipAuthCheck = true
+	database.Seed(app.pool.Replicas[0], feedForYouFixtures())
+
+	trackIds := func() []string {
+		var resp struct {
+			Data []feedForYouItem
+		}
+		path := fmt.Sprintf("/v1/users/%s/feed/for-you?limit=50", trashid.MustEncodeHashID(1))
+		status, body := testGet(t, app, path, &resp)
+		require.Equal(t, 200, status, string(body))
+		ids := []string{}
+		for _, it := range resp.Data {
+			if it.Type != "track" {
+				continue
+			}
+			var track struct {
+				ID string `json:"id"`
+			}
+			require.NoError(t, json.Unmarshal(it.Item, &track))
+			ids = append(ids, track.ID)
+		}
+		return ids
+	}
+
+	before := trackIds()
+	require.NotEmpty(t, before)
+
+	newTrackId := trashid.MustEncodeHashID(103)
+	database.Seed(app.pool.Replicas[0], database.FixtureMap{
+		"tracks": []map[string]any{
+			{"track_id": 103, "owner_id": 2, "title": "in-network 3", "created_at": time.Now().Add(-time.Hour)},
+		},
+	})
+
+	assert.Equal(t, before, trackIds(), "a cached pool is served as ranked")
+
+	app.forYouCache.Clear()
+	assert.Contains(t, trackIds(), newTrackId, "a fresh ranking picks up the new upload")
+}
