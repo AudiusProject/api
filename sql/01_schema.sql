@@ -11402,6 +11402,28 @@ CREATE TABLE public.user_payout_wallet_history (
 
 
 --
+-- Name: user_playback_state; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.user_playback_state (
+    user_id integer NOT NULL,
+    device_id text NOT NULL,
+    device_name text,
+    device_type text,
+    state jsonb NOT NULL,
+    version bigint DEFAULT 1 NOT NULL,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: TABLE user_playback_state; Type: COMMENT; Schema: public; Owner: -
+--
+
+COMMENT ON TABLE public.user_playback_state IS 'Latest playback snapshot (track, position, queue, shuffle/repeat) published by any of a user''s devices, for cross-device resume. Last write wins; version increments per write.';
+
+
+--
 -- Name: user_pubkeys; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -13372,6 +13394,14 @@ ALTER TABLE ONLY public.user_listening_history
 
 ALTER TABLE ONLY public.user_payout_wallet_history
     ADD CONSTRAINT user_payout_wallet_history_pkey PRIMARY KEY (user_id, block_timestamp);
+
+
+--
+-- Name: user_playback_state user_playback_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_playback_state
+    ADD CONSTRAINT user_playback_state_pkey PRIMARY KEY (user_id);
 
 
 --

@@ -2548,6 +2548,8 @@ type TrackAiReview struct {
 	ReviewedBy pgtype.Int4        `json:"reviewed_by"`
 	ReviewedAt pgtype.Timestamptz `json:"reviewed_at"`
 	AppealedAt pgtype.Timestamptz `json:"appealed_at"`
+	// Staff email of the reviewer when the decision was made in the admin control panel.
+	ReviewedByEmail pgtype.Text `json:"reviewed_by_email"`
 }
 
 // Collaborator credits on a track. Owner invites via track metadata (status=pending); the collaborator accepts/declines on-chain (accepted/rejected). Indexed by ETL (go-openaudio).
@@ -2884,6 +2886,17 @@ type UserPayoutWalletHistory struct {
 	Blocknumber         int32       `json:"blocknumber"`
 	BlockTimestamp      time.Time   `json:"block_timestamp"`
 	CreatedAt           time.Time   `json:"created_at"`
+}
+
+// Latest playback snapshot (track, position, queue, shuffle/repeat) published by any of a user's devices, for cross-device resume. Last write wins; version increments per write.
+type UserPlaybackState struct {
+	UserID     int32           `json:"user_id"`
+	DeviceID   string          `json:"device_id"`
+	DeviceName pgtype.Text     `json:"device_name"`
+	DeviceType pgtype.Text     `json:"device_type"`
+	State      json.RawMessage `json:"state"`
+	Version    int64           `json:"version"`
+	UpdatedAt  time.Time       `json:"updated_at"`
 }
 
 type UserPubkey struct {
