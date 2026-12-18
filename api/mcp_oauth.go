@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/gofiber/fiber/v2"
+	"go.uber.org/zap"
 )
 
 // The MCP OAuth layer.
@@ -430,19 +431,34 @@ func (m *mcpService) authorizeGet(c *fiber.Ctx) error {
 func (m *mcpService) authorizePost(c *fiber.Ctx) error {
 	m.setConsentPageHeaders(c)
 
-	// The form only ever posts from our own page. Some browsers send
-	// "Origin: null" for it (privacy settings, in-app browsers); that is let
-	// through here because the SameSite=Strict consent cookie checked below,
-	// bound to this exact form, is what stops cross-site posts.
-	if origin := c.Get(fiber.HeaderOrigin); origin != "" && origin != "null" && origin != m.publicOrigin() {
+	// The form only ever posts from our own page. Refuse anything a browser
+	// says came from another site. "Origin: null" is not refused here: some
+	// browsers send it for privacy, and a sandboxed frame elsewhere would
+	// also be caught by Sec-Fetch-Site below.
+	origin := c.Get(fiber.HeaderOrigin)
+	fetchSite := c.Get("Sec-Fetch-Site")
+	if (origin != "" && origin != "null" && origin != m.publicOrigin()) ||
+		fetchSite == "cross-site" || fetchSite == "same-site" {
 		return c.Status(fiber.StatusForbidden).SendString("Request blocked.")
 	}
 	var form mcpAuthorizeForm
 	if err := m.sealer.open(mcpSealAuthorizeForm, c.FormValue("request"), &form); err != nil {
 		return c.Status(fiber.StatusBadRequest).SendString("This sign-in link expired. Go back to the app and connect again.")
 	}
+
+	// Then require positive proof that the post came from our consent page.
+	// Any one is enough: the browser names our origin, the browser says the
+	// request is same-origin, or it returns the consent cookie set for this
+	// exact form. In-app browsers on phones often drop or isolate the cookie,
+	// so the cookie alone can't be the only proof.
 	cookie := c.Cookies(m.consentCookieName())
-	if cookie == "" || subtle.ConstantTimeCompare([]byte(hashString(cookie)), []byte(form.NonceHash)) != 1 {
+	cookieOK := cookie != "" && subtle.ConstantTimeCompare([]byte(hashString(cookie)), []byte(form.NonceHash)) == 1
+	if !cookieOK && origin != m.publicOrigin() && fetchSite != "same-origin" {
+		m.logger.Info("mcp consent post not confirmed",
+			zap.String("origin", origin),
+			zap.String("sec_fetch_site", fetchSite),
+			zap.Bool("has_cookie", cookie != ""),
+			zap.String("user_agent", c.Get(fiber.HeaderUserAgent)))
 		return c.Status(fiber.StatusForbidden).SendString("This sign-in can't be confirmed from here. Go back to the app and connect again.")
 	}
 	c.ClearCookie(m.consentCookieName())
