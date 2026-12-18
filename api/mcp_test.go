@@ -359,12 +359,15 @@ func TestMcp_ConsentNeedsCookieAndOrigin(t *testing.T) {
 	sealed := string(mcpHiddenRequest.FindSubmatch(page)[1])
 	cookie := res.Cookies()[0]
 
-	post := func(origin string, c *http.Cookie, decision string) *http.Response {
+	post := func(origin, fetchSite string, c *http.Cookie, decision string) *http.Response {
 		form := url.Values{"request": {sealed}, "decision": {decision}}
 		req := httptest.NewRequest("POST", "/mcp/oauth/authorize", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		if origin != "" {
 			req.Header.Set("Origin", origin)
+		}
+		if fetchSite != "" {
+			req.Header.Set("Sec-Fetch-Site", fetchSite)
 		}
 		if c != nil {
 			req.AddCookie(c)
@@ -372,22 +375,37 @@ func TestMcp_ConsentNeedsCookieAndOrigin(t *testing.T) {
 		res, _ := mcpDo(t, app, req)
 		return res
 	}
-	assert.Equal(t, 403, post(mcpTestPublicURL, nil, "approve").StatusCode, "no cookie")
-	assert.Equal(t, 403, post(mcpTestPublicURL, &http.Cookie{Name: cookie.Name, Value: "wrong"}, "approve").StatusCode, "wrong cookie")
-	assert.Equal(t, 403, post("https://evil.example.com", cookie, "approve").StatusCode, "cross-site post")
-	assert.Equal(t, 403, post("null", nil, "approve").StatusCode, "null origin without cookie")
+	wrong := &http.Cookie{Name: cookie.Name, Value: "wrong"}
+
+	// Anything a browser marks as coming from another site is refused,
+	// even with the right cookie.
+	assert.Equal(t, 403, post("https://evil.example.com", "", cookie, "approve").StatusCode, "foreign origin")
+	assert.Equal(t, 403, post("", "cross-site", cookie, "approve").StatusCode, "cross-site fetch")
+	assert.Equal(t, 403, post("null", "cross-site", cookie, "approve").StatusCode, "sandboxed frame elsewhere")
+	assert.Equal(t, 403, post("", "same-site", cookie, "approve").StatusCode, "sibling subdomain")
+
+	// With no positive proof that the post came from our page, it's refused.
+	assert.Equal(t, 403, post("", "", nil, "approve").StatusCode, "no proof at all")
+	assert.Equal(t, 403, post("null", "", nil, "approve").StatusCode, "null origin, no cookie")
+	assert.Equal(t, 403, post("", "", wrong, "approve").StatusCode, "wrong cookie only")
+
+	// Any one proof is enough. Phone in-app browsers often lose the cookie
+	// but still name our origin or mark the post same-origin.
+	assert.Equal(t, 302, post(mcpTestPublicURL, "", nil, "approve").StatusCode, "our origin, no cookie")
+	assert.Equal(t, 302, post("null", "same-origin", nil, "approve").StatusCode, "same-origin fetch, no cookie")
+	assert.Equal(t, 302, post(mcpTestPublicURL, "same-origin", wrong, "approve").StatusCode, "stale cookie from another load")
+	assert.Equal(t, 302, post("", "", cookie, "approve").StatusCode, "cookie only")
 	assert.Equal(t, "same-origin", res.Header.Get("Referrer-Policy"), "consent page must let the browser send its Origin")
 
-	// Browsers send "Origin: null" when the page's referrer policy or their
-	// privacy settings hide it; the cookie still proves it's our own form.
-	nullRes := post("null", cookie, "deny")
-	require.Equal(t, 302, nullRes.StatusCode, "null origin with the right cookie")
-
-	res = post(mcpTestPublicURL, cookie, "deny")
+	res = post(mcpTestPublicURL, "same-origin", nil, "deny")
 	require.Equal(t, 302, res.StatusCode)
 	loc, _ := url.Parse(res.Header.Get("Location"))
 	assert.Equal(t, "access_denied", loc.Query().Get("error"))
 	assert.Equal(t, "s", loc.Query().Get("state"))
+
+	res = post(mcpTestPublicURL, "same-origin", nil, "approve")
+	require.Equal(t, 302, res.StatusCode)
+	assert.True(t, strings.HasPrefix(res.Header.Get("Location"), "http://localhost:1323/oauth/auth?"), res.Header.Get("Location"))
 }
 
 func TestMcp_FullSignInAndReadTools(t *testing.T) {
