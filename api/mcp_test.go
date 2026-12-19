@@ -882,3 +882,27 @@ func TestMcp_Sealer(t *testing.T) {
 	forever, _ := s.seal("client", v, 0)
 	assert.NoError(t, s.open("client", forever, &out))
 }
+
+// The Claude connector directory rejects tools without a title and a
+// readOnlyHint or destructiveHint, and needs destructiveHint on every write.
+func TestMcp_ToolAnnotationsMeetDirectoryRules(t *testing.T) {
+	app := mcpTestApp(t)
+	clientID := mcpRegister(t, app, mcpTestClientRedirect)
+	access, _ := mcpSignIn(t, app, clientID, "write")
+
+	res, out := mcpRPC(t, app, access, "tools/list", map[string]any{})
+	require.Equal(t, 200, res.StatusCode, out.Raw)
+	tools := out.Get("result.tools").Array()
+	require.NotEmpty(t, tools)
+	for _, tool := range tools {
+		name := tool.Get("name").String()
+		ann := tool.Get("annotations")
+		assert.LessOrEqual(t, len(name), 64, name)
+		assert.NotEmpty(t, ann.Get("title").String(), "%s has no title", name)
+		readOnly := ann.Get("readOnlyHint").Bool()
+		destructive := ann.Get("destructiveHint").Bool()
+		assert.True(t, readOnly != destructive, "%s must be read-only or destructive, not both or neither", name)
+		desc := strings.ToLower(tool.Get("description").String())
+		assert.NotContains(t, desc, "ask the user", name)
+	}
+}

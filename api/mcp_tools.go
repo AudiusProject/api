@@ -77,8 +77,18 @@ func (m *mcpService) newServer() *mcp.Server {
 	readOnly := func(title string) *mcp.ToolAnnotations {
 		return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, OpenWorldHint: boolPtr(false)}
 	}
-	write := func(title string, destructive, idempotent bool) *mcp.ToolAnnotations {
-		return &mcp.ToolAnnotations{Title: title, DestructiveHint: boolPtr(destructive), IdempotentHint: idempotent, OpenWorldHint: boolPtr(false)}
+	// Every write is marked destructive: the connector directory asks for
+	// destructiveHint on any tool that changes data, and it makes Claude ask
+	// before each one.
+	write := func(title string, idempotent bool) *mcp.ToolAnnotations {
+		return &mcp.ToolAnnotations{Title: title, DestructiveHint: boolPtr(true), IdempotentHint: idempotent, OpenWorldHint: boolPtr(false)}
+	}
+
+	// upload_track fetches the audio from a link anywhere on the web.
+	uploadAnnotations := func() *mcp.ToolAnnotations {
+		a := write("Upload a track", false)
+		a.OpenWorldHint = boolPtr(true)
+		return a
 	}
 
 	// --- reads ---
@@ -227,15 +237,15 @@ func (m *mcpService) newServer() *mcp.Server {
 
 	// --- writes ---
 
-	mcp.AddTool(s, &mcp.Tool{Name: "favorite_track", Description: "Favorite a track as the signed-in user, or remove the favorite with undo=true.", Annotations: write("Favorite a track", false, true)},
+	mcp.AddTool(s, &mcp.Tool{Name: "favorite_track", Description: "Favorite a track as the signed-in user, or remove the favorite with undo=true.", Annotations: write("Favorite a track", true)},
 		mcpWriteTool(m, func(ctx context.Context, c *mcpCaller, in mcpTrackToggleInput) (any, error) {
 			return m.toggle(ctx, c, "/v1/tracks/", in.TrackID, "/favorites", in.Undo, "favorited", "unfavorited")
 		}))
-	mcp.AddTool(s, &mcp.Tool{Name: "repost_track", Description: "Repost a track to the signed-in user's followers, or remove the repost with undo=true.", Annotations: write("Repost a track", false, true)},
+	mcp.AddTool(s, &mcp.Tool{Name: "repost_track", Description: "Repost a track to the signed-in user's followers, or remove the repost with undo=true.", Annotations: write("Repost a track", true)},
 		mcpWriteTool(m, func(ctx context.Context, c *mcpCaller, in mcpTrackToggleInput) (any, error) {
 			return m.toggle(ctx, c, "/v1/tracks/", in.TrackID, "/reposts", in.Undo, "reposted", "repost removed")
 		}))
-	mcp.AddTool(s, &mcp.Tool{Name: "follow_user", Description: "Follow a user as the signed-in user, or unfollow with undo=true.", Annotations: write("Follow a user", false, true)},
+	mcp.AddTool(s, &mcp.Tool{Name: "follow_user", Description: "Follow a user as the signed-in user, or unfollow with undo=true.", Annotations: write("Follow a user", true)},
 		mcpWriteTool(m, func(ctx context.Context, c *mcpCaller, in mcpFollowInput) (any, error) {
 			if in.UserID == c.HashID {
 				return nil, errors.New("you can't follow yourself")
@@ -243,7 +253,7 @@ func (m *mcpService) newServer() *mcp.Server {
 			return m.toggle(ctx, c, "/v1/users/", in.UserID, "/follow", in.Undo, "followed", "unfollowed")
 		}))
 
-	mcp.AddTool(s, &mcp.Tool{Name: "create_playlist", Description: "Create a playlist owned by the signed-in user, optionally with tracks.", Annotations: write("Create a playlist", false, false)},
+	mcp.AddTool(s, &mcp.Tool{Name: "create_playlist", Description: "Create a playlist owned by the signed-in user, optionally with tracks.", Annotations: write("Create a playlist", false)},
 		mcpWriteTool(m, func(ctx context.Context, c *mcpCaller, in mcpCreatePlaylistInput) (any, error) {
 			name := strings.TrimSpace(in.Name)
 			if name == "" || len(name) > 200 {
@@ -284,21 +294,21 @@ func (m *mcpService) newServer() *mcp.Server {
 			return map[string]any{"created": true, "playlist_id": out.PlaylistID, "name": name, "track_count": len(in.TrackIDs)}, nil
 		}))
 
-	mcp.AddTool(s, &mcp.Tool{Name: "add_track_to_playlist", Description: "Add a track to the end of one of the signed-in user's playlists.", Annotations: write("Add to playlist", false, true)},
+	mcp.AddTool(s, &mcp.Tool{Name: "add_track_to_playlist", Description: "Add a track to the end of one of the signed-in user's playlists.", Annotations: write("Add to playlist", true)},
 		mcpWriteTool(m, func(ctx context.Context, c *mcpCaller, in mcpPlaylistTrackInput) (any, error) {
 			return m.editPlaylist(ctx, c, in, true)
 		}))
-	mcp.AddTool(s, &mcp.Tool{Name: "remove_track_from_playlist", Description: "Remove a track from one of the signed-in user's playlists.", Annotations: write("Remove from playlist", true, true)},
+	mcp.AddTool(s, &mcp.Tool{Name: "remove_track_from_playlist", Description: "Remove a track from one of the signed-in user's playlists.", Annotations: write("Remove from playlist", true)},
 		mcpWriteTool(m, func(ctx context.Context, c *mcpCaller, in mcpPlaylistTrackInput) (any, error) {
 			return m.editPlaylist(ctx, c, in, false)
 		}))
 
-	mcp.AddTool(s, &mcp.Tool{Name: "update_track", Description: "Change the title, description, genre, mood or tags of one of the signed-in user's tracks. Only the fields given change.", Annotations: write("Edit track details", false, true)},
+	mcp.AddTool(s, &mcp.Tool{Name: "update_track", Description: "Change the title, description, genre, mood or tags of one of the signed-in user's tracks. Only the fields given change.", Annotations: write("Edit track details", true)},
 		mcpWriteTool(m, m.updateTrack))
 
-	mcp.AddTool(s, &mcp.Tool{Name: "upload_track", Description: "Upload a new track for the signed-in user from a public https link to an audio file (mp3, wav, flac, aiff, m4a or ogg; up to 200 MB) and publish it. Ask the user before uploading. If processing takes a while, the result says so and gives an upload_id for finish_track_upload.", Annotations: write("Upload a track", false, false)},
+	mcp.AddTool(s, &mcp.Tool{Name: "upload_track", Description: "Upload a new track for the signed-in user from a public https link to an audio file (mp3, wav, flac, aiff, m4a or ogg; up to 200 MB) and publish it. If processing takes a while, the result says so and gives an upload_id for finish_track_upload.", Annotations: uploadAnnotations()},
 		mcpWriteTool(m, m.uploadTrack))
-	mcp.AddTool(s, &mcp.Tool{Name: "finish_track_upload", Description: "Publish a track whose upload was still processing when upload_track returned. Pass the upload_id it gave and the same details.", Annotations: write("Finish an upload", false, false)},
+	mcp.AddTool(s, &mcp.Tool{Name: "finish_track_upload", Description: "Publish a track whose upload was still processing when upload_track returned. Pass the upload_id it gave and the same details.", Annotations: write("Finish an upload", false)},
 		mcpWriteTool(m, m.finishTrackUpload))
 
 	return s
