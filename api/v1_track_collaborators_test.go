@@ -87,6 +87,40 @@ func TestPendingCollaborationHiddenFromProfile(t *testing.T) {
 	}
 }
 
+// A collaborator's artist pick pins the collab track to the top of their own
+// profile. The owner's profile keeps the owner's pick, and the pin goes away
+// with the credit.
+func TestCollaboratorArtistPickPinsToOwnProfile(t *testing.T) {
+	app := testAppWithFixtures(t)
+	ctx := context.Background()
+	seedCollaborators(t, app)
+	_, err := app.pool.Replicas[0].Exec(ctx, "UPDATE users SET artist_pick_track_id = 700 WHERE user_id = 1")
+	assert.NoError(t, err)
+
+	trackIds := func(userId int) []string {
+		var resp struct {
+			Data []dbv1.Track
+		}
+		status, _ := testGet(t, app, fmt.Sprintf("/v1/full/users/%s/tracks", trashid.MustEncodeHashID(userId)), &resp)
+		assert.Equal(t, 200, status)
+		ids := []string{}
+		for _, track := range resp.Data {
+			ids = append(ids, track.ID)
+		}
+		assert.NotEmpty(t, ids)
+		return ids
+	}
+	collabTrack := trashid.MustEncodeHashID(700)
+
+	assert.Equal(t, collabTrack, trackIds(1)[0], "collaborator's pick leads their profile")
+	assert.Equal(t, trashid.MustEncodeHashID(701), trackIds(500)[0], "owner's own pick still leads the owner's profile")
+
+	_, err = app.pool.Replicas[0].Exec(ctx,
+		"UPDATE track_collaborators SET status = 'rejected' WHERE track_id = 700 AND collaborator_user_id = 1")
+	assert.NoError(t, err)
+	assert.NotContains(t, trackIds(1), collabTrack, "pick is not listed once the credit is gone")
+}
+
 func TestCollaborationInvitesEndpoint(t *testing.T) {
 	app := testAppWithFixtures(t)
 	seedCollaborators(t, app)
