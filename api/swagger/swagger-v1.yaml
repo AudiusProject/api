@@ -4677,6 +4677,47 @@ paths:
         "500":
           description: Server error
           content: {}
+  /tracks/{track_id}/favorites/moments:
+    get:
+      tags:
+        - tracks
+      summary: Gets the moments in a track that people favorited
+      description: Where in the song listeners were when they favorited it, ordered by position. Favorites within a few seconds of each other are grouped. Counts only established accounts, and only favorites made during playback.
+      operationId: Get Track Favorite Moments
+      security:
+        - {}
+        - OAuth2:
+            - read
+      parameters:
+        - name: track_id
+          in: path
+          description: A Track ID
+          required: true
+          schema:
+            type: string
+        - name: user_id
+          in: query
+          description: The user ID of the user making the request
+          schema:
+            type: string
+        - name: share_key
+          in: query
+          description: The share key from a hidden track's link
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/track_favorite_moments_response"
+        "404":
+          description: Track not found
+          content: {}
+        "500":
+          description: Server error
+          content: {}
   /tracks/{track_id}/waveform:
     get:
       tags:
@@ -13214,6 +13255,31 @@ components:
       properties:
         data:
           $ref: "#/components/schemas/blob_info"
+    track_favorite_moments_response:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/track_favorite_moment"
+        related:
+          $ref: "#/components/schemas/related"
+    track_favorite_moment:
+      required:
+        - track_timestamp_s
+        - count
+      type: object
+      properties:
+        track_timestamp_s:
+          type: integer
+          description: Seconds into the track
+        count:
+          type: integer
+          description: How many people favorited the track around this point
+        followed_user_id:
+          type: string
+          nullable: true
+          description: The most-followed of them that the requesting user follows, if any. Included in related users.
     track_waveform_response:
       type: object
       properties:
@@ -13818,6 +13884,10 @@ components:
         is_save_of_repost:
           type: boolean
           description: Set to true when favoriting a reposted item (used for notifications)
+        track_timestamp_s:
+          type: integer
+          minimum: 0
+          description: Seconds into the track when it was favorited. Send only while the track is playing. Ignored for playlists and albums.
     track_download_request_body:
       type: object
       properties:
