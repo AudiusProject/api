@@ -95,6 +95,13 @@ type Config struct {
 	// unless featuredAudienceUserId is set.
 	FeaturedAudienceUserID int32
 
+	// AiTrackLabelsEnabled turns on AI-generated track labels: the label and
+	// listener flags in track responses, the flag and appeal endpoints, and
+	// keeping labeled tracks out of trending. Off unless aiTrackLabelsEnabled is
+	// "true". While off, saved marks, flags and reviews are kept, not deleted.
+	// The clients have their own ai_track_labels feature flag.
+	AiTrackLabelsEnabled bool
+
 	// PlayRoutingHosts, when non-empty, are tried first when resolving a track
 	// stream URL. Plays are recorded by whichever node serves the audio, never
 	// through the relay, so this is what decides which chain a play lands on.
@@ -143,6 +150,7 @@ var Cfg = Config{
 	NetworkTakeRate:                       10,
 	AudiusdURL:                            os.Getenv("audiusdUrl"),
 	CoreBlockStreamEnabled:                os.Getenv("coreBlockStreamEnabled") == "true",
+	AiTrackLabelsEnabled:                  os.Getenv("aiTrackLabelsEnabled") == "true",
 	OpenAudioURLs:                         []string{},
 	EthRpcUrl:                             os.Getenv("ethRpcUrl"),
 	EthWsUrl:                              os.Getenv("ethWsUrl"),

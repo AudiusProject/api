@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"api.audius.co/config"
 	"api.audius.co/trashid"
 )
 
@@ -151,6 +152,9 @@ func (q *Queries) TracksKeyed(ctx context.Context, arg TracksParams) (map[int32]
 	trackMap := map[int32]Track{}
 	for _, rawTrack := range rawTracks {
 		rawTrack.ID, _ = trashid.EncodeHashId(int(rawTrack.TrackID))
+		if !config.Cfg.AiTrackLabelsEnabled {
+			hideAiLabels(&rawTrack, myID)
+		}
 		user, ok := userMap[rawTrack.UserID]
 		if !ok {
 			continue
@@ -287,6 +291,17 @@ func (q *Queries) Tracks(ctx context.Context, arg TracksParams) ([]Track, error)
 	}
 
 	return tracks, nil
+}
+
+// hideAiLabels clears the AI label fields while AI track labels are off. The
+// owner still gets their own is_ai_generated mark: edit forms send the whole
+// track back, so returning false would erase the saved mark on the next edit.
+func hideAiLabels(track *GetTracksRow, myID int32) {
+	track.IsAiLabeled = false
+	track.HasCurrentUserFlaggedAi = false
+	if track.UserID != myID {
+		track.IsAiGenerated = false
+	}
 }
 
 func uniqueCollaboratorIDs(collaboratorIDs []int32, ownerID int32) []int32 {

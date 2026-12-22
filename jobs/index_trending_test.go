@@ -372,17 +372,28 @@ func TestTrendingJob_DropsAiTracks(t *testing.T) {
 	`)
 	require.NoError(t, err)
 
-	job := NewTrendingJob(newTestConfig(), pool)
-	require.NoError(t, job.run(ctx))
+	for _, tc := range []struct {
+		labelsEnabled bool
+		want          []int32
+	}{
+		{true, []int32{500, 504}},
+		// Labels off (the default): saved marks and reviews don't affect trending.
+		{false, []int32{500, 501, 502, 503, 504}},
+	} {
+		cfg := newTestConfig()
+		cfg.AiTrackLabelsEnabled = tc.labelsEnabled
+		job := NewTrendingJob(cfg, pool)
+		require.NoError(t, job.run(ctx))
 
-	for _, timeRange := range []string{"week", "month"} {
-		rows, err := pool.Query(ctx, `
-			SELECT track_id FROM track_trending_scores
-			WHERE type = 'TRACKS' AND version = 'pnagD' AND time_range = $1
-		`, timeRange)
-		require.NoError(t, err)
-		ids, err := pgx.CollectRows(rows, pgx.RowTo[int32])
-		require.NoError(t, err)
-		assert.ElementsMatch(t, []int32{500, 504}, ids, timeRange)
+		for _, timeRange := range []string{"week", "month"} {
+			rows, err := pool.Query(ctx, `
+				SELECT track_id FROM track_trending_scores
+				WHERE type = 'TRACKS' AND version = 'pnagD' AND time_range = $1
+			`, timeRange)
+			require.NoError(t, err)
+			ids, err := pgx.CollectRows(rows, pgx.RowTo[int32])
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tc.want, ids, "labels enabled: %v, %s", tc.labelsEnabled, timeRange)
+		}
 	}
 }
