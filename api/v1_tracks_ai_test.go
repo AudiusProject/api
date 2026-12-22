@@ -10,6 +10,7 @@ import (
 
 	"api.audius.co/api/dbv1"
 	"api.audius.co/api/testdata"
+	"api.audius.co/config"
 	"api.audius.co/database"
 	"api.audius.co/trashid"
 	"github.com/stretchr/testify/assert"
@@ -22,6 +23,13 @@ const (
 	aiFan3Wallet   = "0xc3d1d41e6872ffbd15c473d14fc3a9250be5b5e0" // user 3
 	aiFan4Wallet   = "0x4954d18926ba0ed9378938444731be4e622537b2" // user 4
 )
+
+func setAiTrackLabels(t *testing.T, enabled bool) {
+	t.Helper()
+	old := config.Cfg.AiTrackLabelsEnabled
+	config.Cfg.AiTrackLabelsEnabled = enabled
+	t.Cleanup(func() { config.Cfg.AiTrackLabelsEnabled = old })
+}
 
 func aiTestApp(t *testing.T) *ApiServer {
 	app := emptyTestApp(t)
@@ -76,7 +84,49 @@ func aiReviewStatus(t *testing.T, app *ApiServer, trackId int) string {
 	return status
 }
 
+func TestTrackAiLabelsOff(t *testing.T) {
+	app := aiTestApp(t)
+	setAiTrackLabels(t, false)
+	ctx := context.Background()
+	_, err := app.writePool.Exec(ctx, `
+		INSERT INTO track_ai_reviews (track_id, status, reviewed_at) VALUES (700, 'confirmed', now())`)
+	require.NoError(t, err)
+	_, err = app.writePool.Exec(ctx, `INSERT INTO track_ai_flags (track_id, user_id) VALUES (700, 3)`)
+	require.NoError(t, err)
+
+	// Neither a confirmed track nor an artist-marked one shows as AI to listeners.
+	confirmed := aiGetTrack(t, app, 700, 3)
+	assert.False(t, confirmed.IsAiLabeled)
+	assert.False(t, confirmed.HasCurrentUserFlaggedAi)
+	marked := aiGetTrack(t, app, 701, 3)
+	assert.False(t, marked.IsAiLabeled)
+	assert.False(t, marked.IsAiGenerated)
+
+	// The artist still gets their own mark, so editing the track keeps it.
+	own := aiGetTrack(t, app, 701, 1)
+	assert.False(t, own.IsAiLabeled)
+	assert.True(t, own.IsAiGenerated)
+
+	// Flagging, taking a flag back and appealing are all closed.
+	track := trashid.MustEncodeHashID(700)
+	flagPath := "/v1/tracks/" + track + "/ai-flag"
+	status, _ := testPostWithWallet(t, app, flagPath+aiUserQuery(4), aiFan4Wallet, nil, nil)
+	assert.Equal(t, 404, status)
+	assert.Equal(t, 404, httptestDelete(t, app, flagPath+aiUserQuery(3), aiFan3Wallet))
+	status, _ = testPostWithWallet(t, app, "/v1/tracks/"+track+"/ai-review/appeal"+aiUserQuery(1), aiArtistWallet, nil, nil)
+	assert.Equal(t, 404, status)
+
+	// Nothing saved is lost, so turning labels back on restores them.
+	assert.Equal(t, "confirmed", aiReviewStatus(t, app, 700))
+	setAiTrackLabels(t, true)
+	restored := aiGetTrack(t, app, 700, 3)
+	assert.True(t, restored.IsAiLabeled)
+	assert.True(t, restored.HasCurrentUserFlaggedAi)
+	assert.True(t, aiGetTrack(t, app, 701, 3).IsAiLabeled)
+}
+
 func TestTrackAiFlagsAndReview(t *testing.T) {
+	setAiTrackLabels(t, true)
 	app := aiTestApp(t)
 	ctx := context.Background()
 	track := trashid.MustEncodeHashID(700)

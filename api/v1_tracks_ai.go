@@ -4,11 +4,17 @@ import (
 	"time"
 
 	"api.audius.co/botfilter"
+	"api.audius.co/config"
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5"
 	"go.uber.org/zap"
 )
 
+// Everything here is behind config.AiTrackLabelsEnabled, which is off by
+// default. While it is off, these endpoints return 404, track responses carry
+// no label (see hideAiLabels in dbv1/tracks.go) and trending ignores AI marks
+// and reviews. Saved marks, flags and reviews are left as they are.
+//
 // AI-generated tracks stay up and playable. They carry an "AI-generated"
 // label and stay out of trending (see dropAiTracks in jobs/index_trending.go).
 //
@@ -54,6 +60,9 @@ var queueTrackForAiReviewSQL = `
 `
 
 func (app *ApiServer) aiTrackForWrite(c *fiber.Ctx) (trackId int32, ownerId int32, err error) {
+	if !config.Cfg.AiTrackLabelsEnabled {
+		return 0, 0, fiber.NewError(fiber.StatusNotFound, "AI track labels are not available")
+	}
 	if app.writePool == nil {
 		return 0, 0, fiber.NewError(fiber.StatusServiceUnavailable, "writes not available")
 	}
