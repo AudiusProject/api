@@ -617,6 +617,7 @@ func NewApiServer(config config.Config) *ApiServer {
 		g.Get("/tracks/:trackId/stems", app.v1TrackStems)
 		g.Get("/tracks/:trackId/stems/download", app.v1TrackStemsDownload)
 		g.Get("/tracks/:trackId/favorites", app.v1TrackFavorites)
+		g.Get("/tracks/:trackId/favorites/moments", app.v1TrackFavoriteMoments)
 		g.Post("/tracks/:trackId/favorites", app.requireAuthMiddleware, app.requireWriteScope, app.postV1TrackFavorite)
 		g.Delete("/tracks/:trackId/favorites", app.requireAuthMiddleware, app.requireWriteScope, app.deleteV1TrackFavorite)
 		g.Post("/tracks/:trackId/shares", app.requireAuthMiddleware, app.requireWriteScope, app.postV1TrackShare)

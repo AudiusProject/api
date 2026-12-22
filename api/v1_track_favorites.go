@@ -51,17 +51,6 @@ func (app *ApiServer) postV1TrackFavorite(c *fiber.Ctx) error {
 		return err
 	}
 
-	metadata := ""
-	if body := c.Body(); len(body) > 0 {
-		var reqBody struct {
-			IsSaveOfRepost *bool `json:"is_save_of_repost"`
-		}
-		if err := json.Unmarshal(body, &reqBody); err == nil && reqBody.IsSaveOfRepost != nil {
-			metadataBytes, _ := json.Marshal(map[string]bool{"is_save_of_repost": *reqBody.IsSaveOfRepost})
-			metadata = string(metadataBytes)
-		}
-	}
-
 	nonce := time.Now().UnixNano()
 
 	manageEntityTx := &corev1.ManageEntityLegacy{
@@ -71,7 +60,7 @@ func (app *ApiServer) postV1TrackFavorite(c *fiber.Ctx) error {
 		Action:     indexer.Action_Save,
 		EntityType: indexer.Entity_Track,
 		Nonce:      strconv.FormatInt(nonce, 10),
-		Metadata:   metadata,
+		Metadata:   trackFavoriteMetadata(c.Body()),
 	}
 
 	response, err := app.sendTransactionWithSigner(manageEntityTx, signer.PrivateKey)
@@ -87,6 +76,24 @@ func (app *ApiServer) postV1TrackFavorite(c *fiber.Ctx) error {
 		"block_hash":       response.Msg.GetTransaction().GetBlockHash(),
 		"block_number":     response.Msg.GetTransaction().GetHeight(),
 	})
+}
+
+// trackFavoriteMetadata picks the fields the indexer reads out of a favorite
+// request's body. A missing or unreadable body means no metadata.
+func trackFavoriteMetadata(body []byte) string {
+	var metadata struct {
+		IsSaveOfRepost *bool `json:"is_save_of_repost,omitempty"`
+		// Seconds into the track when it was favorited, if it was playing.
+		TrackTimestampS *int32 `json:"track_timestamp_s,omitempty"`
+	}
+	if err := json.Unmarshal(body, &metadata); err != nil {
+		return ""
+	}
+	if metadata.IsSaveOfRepost == nil && metadata.TrackTimestampS == nil {
+		return ""
+	}
+	metadataBytes, _ := json.Marshal(metadata)
+	return string(metadataBytes)
 }
 
 func (app *ApiServer) deleteV1TrackFavorite(c *fiber.Ctx) error {

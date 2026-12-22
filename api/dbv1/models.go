@@ -1946,17 +1946,18 @@ type Rpclog struct {
 }
 
 type Safe struct {
-	Blockhash      pgtype.Text `json:"blockhash"`
-	Blocknumber    pgtype.Int4 `json:"blocknumber"`
-	UserID         int32       `json:"user_id"`
-	SaveItemID     int32       `json:"save_item_id"`
-	SaveType       Savetype    `json:"save_type"`
-	IsCurrent      bool        `json:"is_current"`
-	IsDelete       bool        `json:"is_delete"`
-	CreatedAt      time.Time   `json:"created_at"`
-	Txhash         string      `json:"txhash"`
-	Slot           pgtype.Int4 `json:"slot"`
-	IsSaveOfRepost bool        `json:"is_save_of_repost"`
+	Blockhash       pgtype.Text `json:"blockhash"`
+	Blocknumber     pgtype.Int4 `json:"blocknumber"`
+	UserID          int32       `json:"user_id"`
+	SaveItemID      int32       `json:"save_item_id"`
+	SaveType        Savetype    `json:"save_type"`
+	IsCurrent       bool        `json:"is_current"`
+	IsDelete        bool        `json:"is_delete"`
+	CreatedAt       time.Time   `json:"created_at"`
+	Txhash          string      `json:"txhash"`
+	Slot            pgtype.Int4 `json:"slot"`
+	IsSaveOfRepost  bool        `json:"is_save_of_repost"`
+	TrackTimestampS pgtype.Int4 `json:"track_timestamp_s"`
 }
 
 type SchemaMigration struct {

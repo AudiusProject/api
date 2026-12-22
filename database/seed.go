@@ -105,6 +105,7 @@ var (
 			"txhash":            "tx_456def",
 			"slot":              500,
 			"is_save_of_repost": false,
+			"track_timestamp_s": nil,
 		},
 		"plays": {
 			"id":           nil,

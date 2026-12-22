@@ -9795,7 +9795,8 @@ CREATE TABLE public.saves (
     created_at timestamp without time zone NOT NULL,
     txhash character varying DEFAULT ''::character varying NOT NULL,
     slot integer,
-    is_save_of_repost boolean DEFAULT false NOT NULL
+    is_save_of_repost boolean DEFAULT false NOT NULL,
+    track_timestamp_s integer
 );
 
 
@@ -14997,6 +14998,13 @@ CREATE INDEX saves_item_idx ON public.saves USING btree (save_item_id, save_type
 --
 
 CREATE INDEX saves_new_blocknumber_idx ON public.saves USING btree (blocknumber);
+
+
+--
+-- Name: saves_track_timestamp_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX saves_track_timestamp_idx ON public.saves USING btree (save_item_id, track_timestamp_s) INCLUDE (user_id) WHERE ((save_type = 'track'::public.savetype) AND (is_current = true) AND (is_delete = false) AND (track_timestamp_s IS NOT NULL));
 
 
 --
