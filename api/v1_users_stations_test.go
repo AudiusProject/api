@@ -2,6 +2,7 @@ package api
 
 import (
 	"github.com/stretchr/testify/require"
+	"strings"
 	"testing"
 )
 
@@ -21,4 +22,21 @@ func TestStationLibrary(t *testing.T) {
 		require.NoError(t, l.apply("play", stationSeed{"track", i}))
 	}
 	require.Len(t, l.Recent, 30)
+}
+
+func TestUserStationsPrivate(t *testing.T) {
+	app := playbackStateApp(t)
+	path := strings.Replace(playbackStatePath(1), "playback-state", "stations", 1)
+	for _, action := range []string{"play", "save", "play"} {
+		status, _ := testPutWithWallet(t, app, path, playbackWallet1, `{"action":"`+action+`","seed":{"kind":"artist","id":7}}`)
+		require.Equal(t, 200, status)
+	}
+	status, body := testGetWithWallet(t, app, path, playbackWallet1)
+	require.Equal(t, 200, status)
+	require.JSONEq(t, `{"data":{"recent":[{"kind":"artist","id":7}],"saved":[{"kind":"artist","id":7}]}}`, string(body))
+	status, _ = testGetWithWallet(t, app, path, playbackWallet2)
+	require.NotEqual(t, 200, status)
+	status, body = testGetWithWallet(t, app, strings.Replace(playbackStatePath(2), "playback-state", "stations", 1), playbackWallet2)
+	require.Equal(t, 200, status)
+	require.JSONEq(t, `{"data":{"recent":[],"saved":[]}}`, string(body))
 }
