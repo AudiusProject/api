@@ -30,6 +30,7 @@ type room struct {
 	Recent  map[string]int64    `json:"recent,omitempty"`
 }
 type controlInput struct {
+	Start    bool            `json:"start"`
 	V        int             `json:"v"`
 	Device   string          `json:"device"`
 	Name     string          `json:"name"`
@@ -68,6 +69,20 @@ func (r *room) update(in controlInput, owner string, version, now int64) (bool, 
 	}
 	if c != nil && c.Status == "pending" && (c.Target != owner || c.Version != version) {
 		c.Status = "stale"
+	}
+	if c != nil && c.Status == "starting" {
+		if c.Destination != owner || version != c.Version+1 {
+			c.Status = "stale"
+		} else if in.Device == owner && in.Ack == c.ID {
+			c.Status = "blocked"
+			if in.Status == "done" {
+				c.Status = "started"
+			}
+			c.Expires = now + 15000
+		} else if in.Send != nil {
+			return false, fiber.ErrConflict
+		}
+		return false, nil
 	}
 	if s := in.Send; s != nil {
 		if s.ID == "" || len(s.ID) > 96 || len(s.Payload) > 16384 || len(s.Destination) > 128 {
@@ -110,6 +125,10 @@ func (r *room) update(in controlInput, owner string, version, now int64) (bool, 
 					return false, nil
 				}
 				c.Status = "ready"
+				if in.Start {
+					c.Status = "starting"
+					c.Expires = now + 10000
+				}
 				return true, nil
 			}
 			c.Status = "done"

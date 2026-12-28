@@ -78,3 +78,16 @@ func TestControlRejectsStaleCommands(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, r.Command)
 }
+
+func TestControlStartReceipt(t *testing.T) {
+	for _, status := range []string{"done", "blocked"} {
+		r := room{Devices: map[string]presence{"B": {Expires: 15000}}, Command: &command{ID: "x", Action: "transfer", Target: "A", Destination: "B", Status: "pending", Version: 1, Expires: 9000}}
+		move, err := r.update(controlInput{Device: "A", Ack: "x", Status: "done", Start: true}, "A", 1, 10)
+		require.NoError(t, err)
+		require.True(t, move)
+		r.update(controlInput{Device: "A", Ack: "x", Status: "done"}, "B", 2, 20)
+		require.Equal(t, "starting", r.Command.Status)
+		r.update(controlInput{Device: "B", Ack: "x", Status: status}, "B", 2, 30)
+		require.Equal(t, map[string]string{"done": "started", "blocked": "blocked"}[status], r.Command.Status)
+	}
+}
