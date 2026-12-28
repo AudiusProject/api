@@ -32,10 +32,11 @@ var playbackDeviceTypes = map[string]bool{
 }
 
 type putPlaybackStateBody struct {
-	DeviceID   string          `json:"device_id"`
-	DeviceName string          `json:"device_name"`
-	DeviceType string          `json:"device_type"`
-	State      json.RawMessage `json:"state"`
+	ExpectedVersion *int64          `json:"expected_version"`
+	DeviceID        string          `json:"device_id"`
+	DeviceName      string          `json:"device_name"`
+	DeviceType      string          `json:"device_type"`
+	State           json.RawMessage `json:"state"`
 }
 
 // GET /v1/users/:userId/playback-state
@@ -104,18 +105,23 @@ ON CONFLICT (user_id) DO UPDATE SET
     state       = excluded.state,
     version     = user_playback_state.version + 1,
     updated_at  = excluded.updated_at
+WHERE @expected_version::bigint IS NULL OR user_playback_state.version=@expected_version
 RETURNING device_id, device_name, device_type, state, version, updated_at
 `, pgx.NamedArgs{
-		"user_id":     app.getUserId(c),
-		"device_id":   body.DeviceID,
-		"device_name": body.DeviceName,
-		"device_type": body.DeviceType,
-		"state":       string(body.State),
+		"expected_version": body.ExpectedVersion,
+		"user_id":          app.getUserId(c),
+		"device_id":        body.DeviceID,
+		"device_name":      body.DeviceName,
+		"device_type":      body.DeviceType,
+		"state":            string(body.State),
 	})
 	if err != nil {
 		return err
 	}
 	row, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[comms.PlaybackState])
+	if err == pgx.ErrNoRows {
+		return fiber.ErrConflict
+	}
 	if err != nil {
 		return err
 	}

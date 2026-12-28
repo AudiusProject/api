@@ -9291,6 +9291,16 @@ CREATE TABLE public.payment_router_txs (
 
 
 --
+-- Name: playback_control; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.playback_control (
+    user_id integer NOT NULL,
+    room jsonb DEFAULT '{}'::jsonb NOT NULL
+);
+
+
+--
 -- Name: playlist_routes; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -12675,6 +12685,14 @@ ALTER TABLE ONLY public.collectibles
 
 ALTER TABLE ONLY public.aggregate_plays
     ADD CONSTRAINT play_item_id_pkey PRIMARY KEY (play_item_id);
+
+
+--
+-- Name: playback_control playback_control_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.playback_control
+    ADD CONSTRAINT playback_control_pkey PRIMARY KEY (user_id);
 
 
 --
