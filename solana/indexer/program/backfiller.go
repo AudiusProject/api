@@ -75,25 +75,29 @@ func (s *Backfiller) Start(ctx context.Context, fromSlot uint64, toSlot uint64) 
 		txRange.until = block.Signatures[0]
 	}
 
-	addresses := []solana.PublicKey{
+	var wg sync.WaitGroup
+	errorsByAddress := make(chan error, 3)
+	for _, address := range []solana.PublicKey{
 		reward_manager.ProgramID,
 		claimable_tokens.ProgramID,
 		payment_router.ProgramID,
-	}
-	errs := make([]error, len(addresses))
-	var wg sync.WaitGroup
-	for i, address := range addresses {
+	} {
 		wg.Add(1)
-		go func() {
+		go func(address solana.PublicKey) {
 			defer wg.Done()
-			errs[i] = s.backfillAddressTransactions(ctx, address, txRange, fromSlot, toSlot)
-		}()
+			if err := s.backfillAddressTransactions(ctx, address, txRange, fromSlot, toSlot); err != nil {
+				errorsByAddress <- fmt.Errorf("backfill %s: %w", address, err)
+			}
+		}(address)
 	}
 	wg.Wait()
+	close(errorsByAddress)
+	var backfillErrors []error
+	for err := range errorsByAddress {
+		backfillErrors = append(backfillErrors, err)
+	}
 
-	// Surface incomplete backfills so callers (e.g. the checkpoint gap job)
-	// don't record the range as covered.
-	return errors.Join(errs...)
+	return errors.Join(backfillErrors...)
 }
 
 // Fetches and processes transactions for a given address within a given signature/slot range.
@@ -124,8 +128,7 @@ func (s *Backfiller) backfillAddressTransactions(ctx context.Context, address so
 	for !foundIntersection {
 		select {
 		case <-ctx.Done():
-			logger.Error("failed to find intersection", zap.Error(ctx.Err()))
-			return fmt.Errorf("backfill of %s interrupted: %w", address, ctx.Err())
+			return ctx.Err()
 		default:
 		}
 
@@ -134,10 +137,7 @@ func (s *Backfiller) backfillAddressTransactions(ctx context.Context, address so
 			return s.rpcClient.GetSignaturesForAddressWithOpts(ctx, address, &opts)
 		}, 5, time.Second*1)
 		if err != nil {
-			// WithRetriesResult has already retried; give up rather than spin
-			// forever so the caller can retry the range later.
-			logger.Error("failed to get signatures for address", zap.Error(err))
-			return fmt.Errorf("failed to get signatures for %s: %w", address, err)
+			return fmt.Errorf("get signatures: %w", err)
 		}
 
 		if len(res) == 0 {
@@ -150,8 +150,7 @@ func (s *Backfiller) backfillAddressTransactions(ctx context.Context, address so
 
 			select {
 			case <-ctx.Done():
-				logger.Error("failed to process signature", zap.Error(ctx.Err()))
-				return fmt.Errorf("backfill of %s interrupted: %w", address, ctx.Err())
+				return ctx.Err()
 			default:
 			}
 
@@ -185,8 +184,7 @@ func (s *Backfiller) backfillAddressTransactions(ctx context.Context, address so
 			}).Scan(&exists)
 
 			if err != nil {
-				logger.Error("failed to check if signature exists", zap.Error(err))
-				continue
+				return fmt.Errorf("check existing signature %s: %w", sig.Signature, err)
 			}
 			if exists {
 				lastIndexedSig = sig.Signature
@@ -199,26 +197,20 @@ func (s *Backfiller) backfillAddressTransactions(ctx context.Context, address so
 			// Also, we need the blocktime which the subscription doesn't seem to provide.
 			txRes, err := common.FetchTransactionWithCache(ctx, s.transactionCache, s.rpcClient, sig.Signature)
 			if err != nil {
-				logger.Error("failed to fetch transaction", zap.Error(err))
-				continue
+				return fmt.Errorf("fetch transaction %s: %w", sig.Signature, err)
 			}
 
 			// Decode the transaction
 			tx, err := txRes.Transaction.GetTransaction()
 			if err != nil {
-				logger.Error("failed to decode transaction", zap.Error(err))
-				continue
+				return fmt.Errorf("decode transaction %s: %w", sig.Signature, err)
 			}
 
 			// Add the lookup table accounts to the message accounts
 			tx = common.ResolveLookupTables(ctx, s.rpcClient, tx, txRes.Meta)
 
-			// Process the transaction. Errors used to be silently discarded here,
-			// which let intermittent failures advance the cursor without anyone noticing.
-			// Log at minimum so it's observable in retrospect; we still advance lastIndexedSig
-			// to keep forward progress on permanently-broken signatures.
 			if err := s.processor.ProcessTransaction(ctx, txRes.Slot, txRes.Meta, tx, txRes.BlockTime.Time()); err != nil {
-				logger.Error("failed to process transaction during backfill", zap.Error(err))
+				return fmt.Errorf("process transaction %s: %w", sig.Signature, err)
 			}
 
 			lastIndexedSig = sig.Signature
@@ -227,16 +219,15 @@ func (s *Backfiller) backfillAddressTransactions(ctx context.Context, address so
 			time.Sleep(time.Millisecond * time.Duration(TRANSACTION_DELAY_MS))
 		}
 
+		if !foundIntersection && lastIndexedSig == before {
+			return fmt.Errorf("signature pagination did not advance from %s", before)
+		}
 		before = lastIndexedSig
 		logger.Info("finished transaction batch",
 			zap.Int("count", len(res)),
 		)
 	}
-	checkpoint, err := common.InsertBackfillCheckpoint(ctx, s.pool, fromSlot, toSlot, address.String())
-	if err != nil {
-		logger.Error("failed to insert backfill checkpoint", zap.Error(err))
-	}
-	logger.Info("backfill completed", zap.String("checkpoint", checkpoint))
+	logger.Info("backfill completed")
 	return nil
 }
 
