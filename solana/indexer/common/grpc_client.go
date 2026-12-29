@@ -238,8 +238,7 @@ func (c *DefaultGrpcClient) receiveLoop(ctx context.Context) {
 			c.stream = nil
 			c.mu.Unlock()
 
-			st, ok := status.FromError(err)
-			if (ok && (st.Code() == codes.Unavailable || st.Code() == codes.DeadlineExceeded)) || err == io.EOF {
+			if shouldReconnect(err) {
 				if !c.attemptReconnect(ctx) {
 					return
 				}
@@ -270,6 +269,22 @@ func (c *DefaultGrpcClient) receiveLoop(ctx context.Context) {
 				callback(ctx, resp)
 			}
 		}
+	}
+}
+
+func shouldReconnect(err error) bool {
+	if err == io.EOF {
+		return true
+	}
+	st, ok := status.FromError(err)
+	if !ok {
+		return false
+	}
+	switch st.Code() {
+	case codes.Unavailable, codes.DeadlineExceeded, codes.DataLoss:
+		return true
+	default:
+		return false
 	}
 }
 

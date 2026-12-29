@@ -2,6 +2,7 @@ package program
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -17,6 +18,46 @@ import (
 	"github.com/test-go/testify/assert"
 	"go.uber.org/zap"
 )
+
+func TestBackfillDoesNotClaimFailedTransaction(t *testing.T) {
+	sig := solana.Signature{0x42}
+	tx := solana.Transaction{
+		Signatures: []solana.Signature{sig},
+		Message:    solana.Message{AccountKeys: []solana.PublicKey{reward_manager.ProgramID}},
+	}
+	blockTime := solana.UnixTimeSeconds(time.Now().Unix())
+	txResults, err := fake_rpc_client.ZipTransactionResultsAndTransactions(
+		[]*rpc.GetTransactionResult{{Slot: 200, BlockTime: &blockTime, Meta: &rpc.TransactionMeta{}}},
+		[]solana.Transaction{tx},
+	)
+	require.NoError(t, err)
+
+	pool, err := pgxmock.NewPool()
+	require.NoError(t, err)
+	defer pool.Close()
+	bookend := solana.Signature{0x99}.String()
+	pool.ExpectQuery(`SELECT`).WithArgs(uint64(100), uint64(200)).WillReturnRows(
+		pgxmock.NewRows([]string{"before", "until"}).AddRow(&bookend, &bookend),
+	)
+	pool.ExpectQuery(`SELECT EXISTS`).WithArgs(sig).WillReturnRows(
+		pgxmock.NewRows([]string{"exists"}).AddRow(false),
+	)
+
+	processor := &mockProcessor{}
+	processor.On("ProcessTransaction", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		Return(errors.New("write failed")).Once()
+	backfiller := &Backfiller{
+		rpcClient: fake_rpc_client.NewWithTransactions(txResults),
+		pool:      pool,
+		processor: processor,
+		logger:    zap.NewNop(),
+	}
+
+	err = backfiller.Start(context.Background(), 100, 200)
+	require.ErrorContains(t, err, "write failed")
+	require.NoError(t, pool.ExpectationsWereMet())
+	processor.AssertExpectations(t)
+}
 
 type mockProcessor struct {
 	mock.Mock

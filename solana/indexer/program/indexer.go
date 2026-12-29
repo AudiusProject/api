@@ -53,15 +53,32 @@ func New(
 func (d *Indexer) Start(ctx context.Context) {
 	d.revalidator.Start(ctx)
 
-	client, err := d.subscribe(ctx)
-	if err != nil {
-		d.logger.Fatal("failed to start subscription", zap.Error(err))
-	}
-	defer client.Close()
+	// A stream can terminate after its reconnect attempts are exhausted. Retry
+	// the subscription from the persisted checkpoint instead of leaving the
+	// indexer running without a stream.
+	for {
+		streamErrors := make(chan error, 1)
+		client, err := d.subscribe(ctx, streamErrors)
+		if err == nil {
+			select {
+			case <-ctx.Done():
+				client.Close()
+				d.logger.Info("shutting down")
+				return
+			case err = <-streamErrors:
+				client.Close()
+				d.logger.Warn("restarting subscription from checkpoint", zap.Error(err))
+			}
+		} else {
+			d.logger.Error("failed to start subscription", zap.Error(err))
+		}
 
-	// Block until shutdown; the subscription runs in its own goroutine.
-	<-ctx.Done()
-	d.logger.Info("shutting down")
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+	}
 }
 
 // Backfill replays transactions for this indexer's subscribed programs across
@@ -129,7 +146,7 @@ func (d *Indexer) HandleUpdate(ctx context.Context, msg *pb.SubscribeUpdate) err
 	return nil
 }
 
-func (d *Indexer) subscribe(ctx context.Context) (common.GrpcClient, error) {
+func (d *Indexer) subscribe(ctx context.Context, streamErrors chan<- error) (common.GrpcClient, error) {
 	programIds := []string{
 		reward_manager.ProgramID.String(),
 		payment_router.ProgramID.String(),
@@ -137,7 +154,10 @@ func (d *Indexer) subscribe(ctx context.Context) (common.GrpcClient, error) {
 	}
 
 	d.logger.Info("subscribing to programs...", zap.Int("count", len(programIds)))
-	subscription := d.makeSubscriptionRequest(ctx, programIds)
+	subscription, err := d.makeSubscriptionRequest(ctx, programIds)
+	if err != nil {
+		return nil, fmt.Errorf("failed to prepare subscription: %w", err)
+	}
 	handleMessage := func(ctx context.Context, update *pb.SubscribeUpdate) {
 		err := d.HandleUpdate(ctx, update)
 		if err != nil {
@@ -150,8 +170,12 @@ func (d *Indexer) subscribe(ctx context.Context) (common.GrpcClient, error) {
 	}
 
 	client := common.NewGrpcClient(d.grpcConfig)
-	err := client.Subscribe(ctx, subscription, handleMessage, func(err error) {
+	err = client.Subscribe(ctx, subscription, handleMessage, func(err error) {
 		d.logger.Error("subscription error", zap.Error(err))
+		select {
+		case streamErrors <- err:
+		default:
+		}
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to start subscription: %w", err)
@@ -162,7 +186,7 @@ func (d *Indexer) subscribe(ctx context.Context) (common.GrpcClient, error) {
 }
 
 // Makes a subscription to the relevant program IDs and adds slot checkpointing
-func (d *Indexer) makeSubscriptionRequest(ctx context.Context, programIds []string) *pb.SubscribeRequest {
+func (d *Indexer) makeSubscriptionRequest(ctx context.Context, programIds []string) (*pb.SubscribeRequest, error) {
 	commitment := pb.CommitmentLevel_CONFIRMED
 	subscription := &pb.SubscribeRequest{
 		Commitment: &commitment,
@@ -177,7 +201,7 @@ func (d *Indexer) makeSubscriptionRequest(ctx context.Context, programIds []stri
 	// Ensure this subscription has a checkpoint
 	checkpointId, fromSlot, err := common.EnsureCheckpoint(ctx, NAME, d.pool, d.rpcClient, subscription, d.logger)
 	if err != nil {
-		d.logger.Error("failed to ensure checkpoint", zap.Error(err))
+		return nil, err
 	}
 
 	// Set the from slot for the subscription
@@ -187,7 +211,7 @@ func (d *Indexer) makeSubscriptionRequest(ctx context.Context, programIds []stri
 	subscription.Slots = make(map[string]*pb.SubscribeRequestFilterSlots)
 	subscription.Slots[checkpointId] = &pb.SubscribeRequestFilterSlots{}
 
-	return subscription
+	return subscription, nil
 }
 
 func (d *Indexer) ProcessTransaction(ctx context.Context, slot uint64, meta *rpc.TransactionMeta, tx *solana.Transaction, blockTime time.Time) error {
