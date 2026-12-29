@@ -4,7 +4,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
+	"api.audius.co/api/comms"
 	"github.com/gofiber/fiber/v2"
 	"github.com/stretchr/testify/require"
 )
@@ -89,5 +91,77 @@ func TestControlStartReceipt(t *testing.T) {
 		require.Equal(t, "starting", r.Command.Status)
 		r.update(controlInput{Device: "B", Ack: "x", Status: status}, "B", 2, 30)
 		require.Equal(t, map[string]string{"done": "started", "blocked": "blocked"}[status], r.Command.Status)
+	}
+}
+
+func TestControlArrival(t *testing.T) {
+	var r room
+	poll := func(device string, now int64) bool {
+		arrived := r.arrive(device, now)
+		_, err := r.update(controlInput{Device: device}, "", 0, now)
+		require.NoError(t, err)
+		return arrived
+	}
+	require.True(t, poll("laptop", 1000), "a new device is announced")
+	require.False(t, poll("laptop", 7500), "a device still present is not")
+	for now := int64(37500); now < 400000; now += 30000 {
+		require.False(t, poll("laptop", now), "an idle device alone never wakes the account")
+	}
+	require.True(t, poll("phone", 425000), "the laptop has dropped out and has to hear about the phone")
+	require.True(t, poll("laptop", 425100), "the phone has to hear the laptop is back")
+	require.False(t, poll("phone", 425200))
+	require.False(t, poll("laptop", 428100))
+}
+
+func TestControlArrivalIsBounded(t *testing.T) {
+	var r room
+	for i := 0; i < maxPlaybackSeen; i++ {
+		require.True(t, r.arrive(strings.Repeat("d", i+1), 1000))
+	}
+	require.False(t, r.arrive("one too many", 1000))
+	require.Len(t, r.Seen, maxPlaybackSeen)
+	require.True(t, r.arrive("later", 1000+playbackSeenForMs))
+	require.Len(t, r.Seen, 1)
+}
+
+func TestPlaybackControlWakesOtherDevices(t *testing.T) {
+	app := playbackStateApp(t)
+	statePath := playbackStatePath(1)
+	path := strings.Replace(statePath, "playback-state", "playback-control", 1)
+	status, body := testPutWithWallet(t, app, statePath, playbackWallet1, `{"device_id":"A","state":{"is_playing":true}}`)
+	require.Equal(t, 200, status, string(body))
+
+	ctx := context.Background()
+	conn, err := app.writePool.Acquire(ctx)
+	require.NoError(t, err)
+	defer conn.Release()
+	_, err = conn.Exec(ctx, "LISTEN "+comms.UserPlaybackStateChangedChannel)
+	require.NoError(t, err)
+
+	for _, step := range []struct {
+		name  string
+		body  string
+		wakes bool
+	}{
+		{"first poll", `{"v":1,"device":"A"}`, true},
+		{"next poll", `{"v":1,"device":"A"}`, false},
+		{"second device", `{"v":1,"device":"B"}`, true},
+		{"command", `{"v":1,"device":"B","send":{"id":"1","action":"pause","target":"A","version":1}}`, true},
+		{"poll while pending", `{"v":1,"device":"B"}`, false},
+		{"receipt", `{"v":1,"device":"A","ack":"1","status":"done"}`, true},
+		{"poll after", `{"v":1,"device":"B"}`, false},
+	} {
+		status, body := testPutWithWallet(t, app, path, playbackWallet1, step.body)
+		require.Equal(t, 200, status, step.name+string(body))
+		jsonAssert(t, body, map[string]any{"data.wakes": true})
+		wait, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+		notification, err := conn.Conn().WaitForNotification(wait)
+		cancel()
+		if step.wakes {
+			require.NoError(t, err, step.name)
+			require.JSONEq(t, `{"user_id":1}`, notification.Payload)
+		} else {
+			require.ErrorIs(t, err, context.DeadlineExceeded, step.name)
+		}
 	}
 }

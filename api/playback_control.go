@@ -5,8 +5,14 @@ import (
 	"errors"
 	"time"
 
+	"api.audius.co/api/comms"
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5"
+)
+
+const (
+	playbackSeenForMs = 120000
+	maxPlaybackSeen   = 32
 )
 
 type presence struct {
@@ -28,6 +34,7 @@ type room struct {
 	Devices map[string]presence `json:"devices"`
 	Command *command            `json:"command"`
 	Recent  map[string]int64    `json:"recent,omitempty"`
+	Seen    map[string]int64    `json:"seen,omitempty"`
 }
 type controlInput struct {
 	Start    bool            `json:"start"`
@@ -39,6 +46,45 @@ type controlInput struct {
 	Status   string          `json:"status"`
 	State    json.RawMessage `json:"state"`
 	Position int64           `json:"position"`
+}
+
+// arrive records a device's poll and reports whether the account's other
+// devices should hear about it. A device that polls slowly drops out of
+// Devices between polls, so coming back only counts when someone is there to
+// see it. Otherwise every idle device would wake the account on every poll.
+func (r *room) arrive(device string, now int64) bool {
+	if r.Seen == nil {
+		r.Seen = map[string]int64{}
+	}
+	for id, until := range r.Seen {
+		if until <= now {
+			delete(r.Seen, id)
+		}
+	}
+	_, seen := r.Seen[device]
+	if !seen && len(r.Seen) >= maxPlaybackSeen {
+		return false
+	}
+	r.Seen[device] = now + playbackSeenForMs
+	if r.Devices[device].Expires > now {
+		return false
+	}
+	if !seen {
+		return true
+	}
+	for id, p := range r.Devices {
+		if id != device && p.Expires > now {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *room) commandState() string {
+	if r.Command == nil {
+		return ""
+	}
+	return r.Command.ID + ":" + r.Command.Status
 }
 
 func (r *room) update(in controlInput, owner string, version, now int64) (bool, error) {
@@ -170,10 +216,13 @@ func (app *ApiServer) playbackControl(ctx *fiber.Ctx) error {
 		return err
 	}
 	now := time.Now().UnixMilli()
+	arrived := r.arrive(in.Device, now)
+	before := r.commandState()
 	transfer, err := r.update(in, owner, version, now)
 	if err != nil {
 		return err
 	}
+	after := r.commandState()
 	if transfer {
 		var snapshot map[string]json.RawMessage
 		if len(in.State) > maxPlaybackStateBytes || json.Unmarshal(in.State, &snapshot) != nil || snapshot == nil {
@@ -187,7 +236,12 @@ func (app *ApiServer) playbackControl(ctx *fiber.Ctx) error {
 			return err
 		}
 		version++
-		_, err = tx.Exec(bg, "SELECT pg_notify('user_playback_state_changed',json_build_object('user_id',$1::int)::text)", uid)
+	}
+	// The websocket push wakes the user's other devices, so they can wait for
+	// it instead of polling fast. Clients that predate it ignore a version they
+	// already have.
+	if arrived || (after != "" && after != before) {
+		_, err = tx.Exec(bg, "SELECT pg_notify($1,json_build_object('user_id',$2::int)::text)", comms.UserPlaybackStateChangedChannel, uid)
 		if err != nil {
 			return err
 		}
@@ -198,5 +252,5 @@ func (app *ApiServer) playbackControl(ctx *fiber.Ctx) error {
 	if err = tx.Commit(bg); err != nil {
 		return err
 	}
-	return ctx.JSON(fiber.Map{"data": fiber.Map{"owner": owner, "version": version, "devices": r.Devices, "command": r.Command, "now": now}})
+	return ctx.JSON(fiber.Map{"data": fiber.Map{"owner": owner, "version": version, "devices": r.Devices, "command": r.Command, "now": now, "wakes": true}})
 }
