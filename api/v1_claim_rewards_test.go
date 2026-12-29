@@ -7,12 +7,34 @@ import (
 	"sync"
 	"testing"
 
+	"api.audius.co/api/dbv1"
 	"api.audius.co/config"
 	"github.com/OpenAudio/go-openaudio/pkg/rewards"
 	"github.com/gagliardetto/solana-go"
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/zap"
 )
+
+func TestClaimQueryExcludesDisabledChallenge(t *testing.T) {
+	app := testAppWithFixtures(t)
+	ctx := context.Background()
+	params := dbv1.GetUndisbursedChallengesParams{UserID: 402, ChallengeID: "f", Specifier: "fff"}
+
+	before, err := app.queries.GetUndisbursedChallenges(ctx, params)
+	assert.NoError(t, err)
+	assert.Len(t, before, 1)
+
+	_, err = app.pool.Exec(ctx, `UPDATE challenges SET active = false WHERE id = 'f'`)
+	assert.NoError(t, err)
+
+	after, err := app.queries.GetUndisbursedChallenges(ctx, params)
+	assert.NoError(t, err)
+	assert.Empty(t, after)
+
+	other, err := app.queries.GetUndisbursedChallenges(ctx, dbv1.GetUndisbursedChallengesParams{UserID: 402, ChallengeID: "e"})
+	assert.NoError(t, err)
+	assert.NotEmpty(t, other)
+}
 
 func TestFetchAttestations(t *testing.T) {
 	// Track which URLs are called
