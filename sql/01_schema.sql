@@ -9291,6 +9291,16 @@ CREATE TABLE public.payment_router_txs (
 
 
 --
+-- Name: playback_control; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.playback_control (
+    user_id integer NOT NULL,
+    room jsonb DEFAULT '{}'::jsonb NOT NULL
+);
+
+
+--
 -- Name: playlist_routes; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -11460,6 +11470,16 @@ COMMENT ON COLUMN public.user_score_features.challenge_count IS 'Tracks the numb
 
 
 --
+-- Name: user_stations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.user_stations (
+    user_id integer NOT NULL,
+    library jsonb DEFAULT '{"saved": [], "recent": []}'::jsonb NOT NULL
+);
+
+
+--
 -- Name: user_tips; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -12678,6 +12698,14 @@ ALTER TABLE ONLY public.aggregate_plays
 
 
 --
+-- Name: playback_control playback_control_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.playback_control
+    ADD CONSTRAINT playback_control_pkey PRIMARY KEY (user_id);
+
+
+--
 -- Name: playlist_routes playlist_routes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -13419,6 +13447,14 @@ ALTER TABLE ONLY public.user_pubkeys
 
 ALTER TABLE ONLY public.user_score_features
     ADD CONSTRAINT user_score_features_pkey PRIMARY KEY (user_id);
+
+
+--
+-- Name: user_stations user_stations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_stations
+    ADD CONSTRAINT user_stations_pkey PRIMARY KEY (user_id);
 
 
 --
