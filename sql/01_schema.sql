@@ -11470,6 +11470,16 @@ COMMENT ON COLUMN public.user_score_features.challenge_count IS 'Tracks the numb
 
 
 --
+-- Name: user_stations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.user_stations (
+    user_id integer NOT NULL,
+    library jsonb DEFAULT '{"saved": [], "recent": []}'::jsonb NOT NULL
+);
+
+
+--
 -- Name: user_tips; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -13437,6 +13447,14 @@ ALTER TABLE ONLY public.user_pubkeys
 
 ALTER TABLE ONLY public.user_score_features
     ADD CONSTRAINT user_score_features_pkey PRIMARY KEY (user_id);
+
+
+--
+-- Name: user_stations user_stations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_stations
+    ADD CONSTRAINT user_stations_pkey PRIMARY KEY (user_id);
 
 
 --
