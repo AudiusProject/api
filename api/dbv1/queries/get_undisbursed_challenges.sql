@@ -7,6 +7,7 @@ SELECT
     user_challenges.amount
 FROM user_challenges
 JOIN users ON users.user_id = user_challenges.user_id
+JOIN challenges ON challenges.id = user_challenges.challenge_id AND challenges.active
 -- Anti-join the raw table by (challenge_id, specifier); the v_challenge_disbursements
 -- view drops disbursements whose recipient wallet doesn't resolve to a user.
 LEFT JOIN sol_reward_disbursements AS challenge_disbursements
